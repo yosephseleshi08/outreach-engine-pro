@@ -16,6 +16,7 @@ import { ChannelLead, EvidenceImage, MultiChannelType } from '../../types';
 import { getChannelLabel, getPlatformLink } from '../../utils/channelStorage';
 import {
   MAX_EVIDENCE_IMAGES,
+  getEvidenceImageSrc,
   getLeadEvidenceImages,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
@@ -24,6 +25,7 @@ import {
   downloadEvidenceImage,
 } from '../../utils/evidenceStorage';
 import { TestLinkButton } from '../TestLinkButton';
+import { AuditNotesPanel } from '../AuditNotesPanel';
 
 interface MockupSubPageProps {
   channel: MultiChannelType;
@@ -307,7 +309,9 @@ export function MockupSubPage({
                             : 'bg-white/5 text-slate-400 border-white/10'
                         }`}
                       >
-                        {images.length} / {MAX_EVIDENCE_IMAGES} Uploaded
+                        {images.length > MAX_EVIDENCE_IMAGES
+                          ? `${images.length} Uploaded`
+                          : `${images.length} / ${MAX_EVIDENCE_IMAGES} Uploaded`}
                       </span>
                     </div>
 
@@ -364,6 +368,11 @@ export function MockupSubPage({
                   </div>
                 </div>
 
+                {/* Technical Audit Notes (Lead Qualifier) */}
+                {lead.auditNotes && (
+                  <AuditNotesPanel auditNotes={lead.auditNotes} />
+                )}
+
                 {/* Thumbnails Grid (Up to 3) */}
                 {images.length === 0 ? (
                   <div
@@ -405,13 +414,18 @@ export function MockupSubPage({
                             title="Click to inspect full screenshot"
                           >
                             <img
-                              src={image.dataUrl}
+                              src={getEvidenceImageSrc(image)}
                               alt={`${lead.name} mockup ${idx + 1}`}
                               className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
                             />
                             <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] font-mono font-bold text-white">
                               #{idx + 1}
                             </span>
+                            {image.source === 'pixelboost' && (
+                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-indigo-600/85 border border-indigo-400/40 text-[10px] font-mono font-bold text-white">
+                                PixelBoost
+                              </span>
+                            )}
                             <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
                               <span className="px-2.5 py-1 rounded-lg bg-slate-900/90 border border-white/20 text-xs font-bold text-white flex items-center gap-1">
                                 <ZoomIn className="w-3.5 h-3.5" />
@@ -515,7 +529,7 @@ export function MockupSubPage({
 
             <div className="p-4 bg-black/60 flex items-center justify-center overflow-auto max-h-[80vh]">
               <img
-                src={zoomModal.image.dataUrl}
+                src={getEvidenceImageSrc(zoomModal.image)}
                 alt={`${zoomModal.leadName} Mockup ${zoomModal.index + 1}`}
                 className="max-w-full max-h-[75vh] object-contain rounded-lg"
               />

@@ -27,6 +27,7 @@ import {
   GripVertical,
   Lock,
   ClipboardPaste,
+  Camera,
 } from 'lucide-react';
 import {
   DndContext,
@@ -95,6 +96,8 @@ import {
 } from '../../utils/voiceTypeEngine';
 import { extractCleanEmail } from '../../utils/dataRepair';
 import { playWarningChime } from '../../utils/soundEffects';
+import { getLeadEvidenceCount } from '../../utils/evidenceStorage';
+import { EvidenceViewerModal } from '../EvidenceViewerModal';
 
 interface LeadsSubPageProps {
   channel: MultiChannelType;
@@ -118,6 +121,7 @@ interface SortableLeadRowProps {
   onMoveToNumber: (leadId: string, targetNumber: number) => void;
   onOpenEditPrompt: (lead: ChannelLead) => void;
   onOpenEditSequence: (lead: ChannelLead) => void;
+  onOpenEvidence: (lead: ChannelLead) => void;
   onDeleteLead: (id: string) => void;
 }
 
@@ -133,6 +137,7 @@ function SortableLeadRow({
   onMoveToNumber,
   onOpenEditPrompt,
   onOpenEditSequence,
+  onOpenEvidence,
   onDeleteLead,
 }: SortableLeadRowProps) {
   const isFixed = lockReason !== null;
@@ -199,6 +204,7 @@ function SortableLeadRow({
   const d4 = (lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '').trim();
   const d8 = (lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '').trim();
   const d14 = (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim();
+  const evidenceCount = getLeadEvidenceCount(lead);
 
   const hasAll4Sequences =
     initial.length > 0 &&
@@ -465,6 +471,39 @@ function SortableLeadRow({
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
             )}
           </button>
+
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => onOpenEvidence(lead)}
+            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-sm ${
+              evidenceCount > 0 || lead.auditNotes
+                ? 'bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 hover:text-white border border-purple-500/40 shadow-purple-500/10'
+                : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10'
+            }`}
+            title={
+              evidenceCount > 0 || lead.auditNotes
+                ? `View ${evidenceCount} evidence image${evidenceCount === 1 ? '' : 's'}${lead.auditNotes ? ' & technical audit' : ''} for ${lead.name}`
+                : 'View or upload evidence screenshots'
+            }
+          >
+            <Camera
+              className={`w-3.5 h-3.5 shrink-0 ${
+                evidenceCount > 0 || lead.auditNotes ? 'text-purple-300' : 'text-slate-400'
+              }`}
+            />
+            <span>Evidence</span>
+            {evidenceCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-purple-500/35 text-purple-100 text-[10px] font-mono font-bold tabular-nums">
+                {evidenceCount}
+              </span>
+            )}
+            {lead.auditNotes && (
+              <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-[9px] font-mono font-bold uppercase">
+                Audit
+              </span>
+            )}
+          </button>
         </div>
       </td>
 
@@ -593,6 +632,7 @@ export function LeadsSubPage({
 
   // Edit Sequence Modal State (Requirement 4)
   const [editingLead, setEditingLead] = useState<ChannelLead | null>(null);
+  const [evidenceModalLead, setEvidenceModalLead] = useState<ChannelLead | null>(null);
   const [initialDmText, setInitialDmText] = useState('');
   const [day4Text, setDay4Text] = useState('');
   const [day8Text, setDay8Text] = useState('');
@@ -1937,6 +1977,7 @@ export function LeadsSubPage({
                         onMoveToNumber={handleMoveLeadToNumber}
                         onOpenEditPrompt={handleOpenEditPrompt}
                         onOpenEditSequence={handleOpenEditSequence}
+                        onOpenEvidence={(l) => setEvidenceModalLead(l)}
                         onDeleteLead={handleDeleteLead}
                       />
                     ))
@@ -2796,6 +2837,20 @@ export function LeadsSubPage({
           </div>
         </div>
       )}
+      {/* Evidence Locker Viewer Modal */}
+      <EvidenceViewerModal
+        lead={
+          evidenceModalLead
+            ? leads.find((l) => l.id === evidenceModalLead.id) || evidenceModalLead
+            : null
+        }
+        isOpen={Boolean(evidenceModalLead)}
+        onClose={() => setEvidenceModalLead(null)}
+        onUpdateLead={(updated) => {
+          setEvidenceModalLead(updated);
+          onUpdateLeads(leads.map((l) => (l.id === updated.id ? updated : l)));
+        }}
+      />
     </div>
   );
 }

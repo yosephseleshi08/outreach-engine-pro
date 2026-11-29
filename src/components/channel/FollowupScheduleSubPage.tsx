@@ -1502,7 +1502,11 @@ export function FollowupScheduleSubPage({
 
       {/* Evidence Locker Viewer Modal */}
       <EvidenceViewerModal
-        lead={evidenceModalLead}
+        lead={
+          evidenceModalLead
+            ? leads.find((l) => l.id === evidenceModalLead.id) || evidenceModalLead
+            : null
+        }
         isOpen={Boolean(evidenceModalLead)}
         onClose={() => setEvidenceModalLead(null)}
         onUpdateLead={(updated) => {

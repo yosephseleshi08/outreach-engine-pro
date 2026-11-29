@@ -93,8 +93,19 @@ export interface LeadScreenshot {
 export interface EvidenceImage {
   id: string;
   dataUrl: string;
+  url?: string;
+  imageUrl?: string;
   fileName: string;
   uploadedAt: string;
+  source?: string;
+}
+
+export interface AuditNotesData {
+  status?: string;
+  evidence?: string;
+  score?: string | number;
+  updatedAt?: string;
+  [key: string]: unknown;
 }
 
 export interface Lead {
@@ -441,8 +452,9 @@ export interface ChannelLead {
   repliedAt?: string;
   dismissedDate?: string; // YYYY-MM-DD: date when lead was removed/dismissed from daily queue
 
-  // Sub-page E: Evidence Locker (Up to 3 mockup screenshots stored as Base64 in LocalStorage)
+  // Sub-page E: Evidence Locker & Technical Audit Notes
   evidenceImages?: EvidenceImage[];
+  auditNotes?: AuditNotesData;
   hasMockup?: boolean;
   mockupFileName?: string;
   mockupUploadedAt?: string;

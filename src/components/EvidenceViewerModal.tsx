@@ -12,6 +12,7 @@ import {
 import { ChannelLead, EvidenceImage } from '../types';
 import {
   MAX_EVIDENCE_IMAGES,
+  getEvidenceImageSrc,
   getLeadEvidenceImages,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
@@ -19,6 +20,7 @@ import {
   deleteEvidenceImageFromLead,
   downloadEvidenceImage,
 } from '../utils/evidenceStorage';
+import { AuditNotesPanel } from './AuditNotesPanel';
 
 interface EvidenceViewerModalProps {
   lead: ChannelLead | null;
@@ -108,7 +110,9 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                 {lead.id}
               </span>
               <span className="text-xs font-mono text-slate-400">
-                {images.length} / {MAX_EVIDENCE_IMAGES} Screenshots
+                {images.length > MAX_EVIDENCE_IMAGES
+                  ? `${images.length} Screenshots`
+                  : `${images.length} / ${MAX_EVIDENCE_IMAGES} Screenshots`}
               </span>
             </div>
             <h3 className="text-lg font-black text-white font-['Outfit'] mt-1 flex items-center gap-2">
@@ -154,6 +158,11 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           className="hidden"
           onChange={(e) => handleUploadFiles(e.target.files)}
         />
+
+        {/* Technical Audit Notes (Lead Qualifier) */}
+        {lead.auditNotes && (
+          <AuditNotesPanel auditNotes={lead.auditNotes} compact />
+        )}
 
         {/* Evidence Content */}
         {images.length === 0 ? (
@@ -210,13 +219,18 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                       title="Click to inspect full screenshot"
                     >
                       <img
-                        src={image.dataUrl}
+                        src={getEvidenceImageSrc(image)}
                         alt={`${lead.name} Mockup ${idx + 1}`}
                         className="w-full h-full object-cover group-hover:scale-105 transition duration-200"
                       />
                       <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-[10px] font-mono font-bold text-white">
                         #{idx + 1}
                       </span>
+                      {image.source === 'pixelboost' && (
+                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-indigo-600/85 border border-indigo-400/40 text-[10px] font-mono font-bold text-white">
+                          PixelBoost
+                        </span>
+                      )}
                       <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
                         <span className="px-2.5 py-1 rounded-lg bg-slate-900/90 border border-white/20 text-xs font-bold text-white flex items-center gap-1">
                           <ZoomIn className="w-3.5 h-3.5" />
@@ -335,7 +349,7 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
             </div>
             <div className="p-4 bg-black/60 flex items-center justify-center overflow-auto max-h-[82vh]">
               <img
-                src={zoomedImage.image.dataUrl}
+                src={getEvidenceImageSrc(zoomedImage.image)}
                 alt={`${lead.name} Mockup ${zoomedImage.index + 1}`}
                 className="max-w-full max-h-[78vh] object-contain rounded-lg"
               />

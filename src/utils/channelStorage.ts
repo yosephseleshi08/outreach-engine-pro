@@ -1,4 +1,4 @@
-import { ChannelLead, EvidenceImage, MultiChannelType } from '../types';
+import { AuditNotesData, ChannelLead, EvidenceImage, MultiChannelType } from '../types';
 import { extractCleanEmail, normalizeExistingLeadCadence, normDateStr } from './dataRepair';
 import { getStrictVoiceTypeForId, ensureVoiceTypeAssignments } from './voiceTypeEngine';
 import { extractInstagramHandle } from './leadLifecycle';
@@ -206,7 +206,7 @@ function buildQuotaSafeLocalLeads(
 
     if (Array.isArray(lead.evidenceImages) && lead.evidenceImages.length > 0) {
       const strippedImages: EvidenceImage[] = lead.evidenceImages.map((img) => {
-        if (img.dataUrl && img.dataUrl.length > 2048) {
+        if (img.dataUrl && img.dataUrl.startsWith('data:') && img.dataUrl.length > 2048) {
           void saveMockupImage(getEvidenceOffloadKey(channel, lead.id, img.id), img.dataUrl);
           return {
             ...img,
@@ -496,14 +496,20 @@ export async function hydrateChannelLeadsFromBackup(
         }
 
         // Hydrate any offloaded evidenceImages
-        if (Array.isArray(nextLead.evidenceImages) && nextLead.evidenceImages.some((img) => !img.dataUrl)) {
+        if (
+          Array.isArray(nextLead.evidenceImages) &&
+          nextLead.evidenceImages.some((img) => !img.dataUrl && !img.url && !img.imageUrl)
+        ) {
           const restoredImages = await Promise.all(
             nextLead.evidenceImages.map(async (img) => {
-              if (img.dataUrl) return img;
-              const fromIdbLead = idbLead?.evidenceImages?.find((x) => x.id === img.id && x.dataUrl)?.dataUrl;
-              if (fromIdbLead) {
+              if (img.dataUrl || img.url || img.imageUrl) return img;
+              const fromIdbLead = idbLead?.evidenceImages?.find(
+                (x) => x.id === img.id && (x.dataUrl || x.url || x.imageUrl)
+              );
+              const restoredSrc = fromIdbLead?.dataUrl || fromIdbLead?.url || fromIdbLead?.imageUrl;
+              if (restoredSrc) {
                 changed = true;
-                return { ...img, dataUrl: fromIdbLead };
+                return { ...img, dataUrl: restoredSrc };
               }
               const fromMediaVault = await getMockupImage(getEvidenceOffloadKey(channel, nextLead.id, img.id));
               if (fromMediaVault) {
@@ -2092,4 +2098,136 @@ export function getBlindRouteLink(
     isMailto: true,
   };
 }
+
+export async function syncChannelLeadsMetadataToServer(
+  channel: 'combined' | 'instagram',
+  leads: ChannelLead[]
+): Promise<void> {
+  if (typeof fetch === 'undefined') return;
+  try {
+    await fetch('/api/leads/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        channel,
+        leads: leads
+          .filter((l) => !l.isArchived && l.id)
+          .map((l) => ({ id: l.id, name: l.name })),
+      }),
+    });
+  } catch {
+    // Non-fatal when offline
+  }
+}
+
+export function mergeServerEvidenceIntoLeads(
+  leads: ChannelLead[],
+  evidenceByLeadId: Record<string, EvidenceImage[]>,
+  auditByLeadId?: Record<string, AuditNotesData>
+): { mergedLeads: ChannelLead[]; hasChanges: boolean } {
+  const evidenceLookup = new Map<string, EvidenceImage[]>();
+  if (evidenceByLeadId && typeof evidenceByLeadId === 'object') {
+    for (const [key, imgs] of Object.entries(evidenceByLeadId)) {
+      if (Array.isArray(imgs) && imgs.length > 0) {
+        evidenceLookup.set(key.trim().toUpperCase(), imgs);
+      }
+    }
+  }
+
+  const auditLookup = new Map<string, AuditNotesData>();
+  if (auditByLeadId && typeof auditByLeadId === 'object') {
+    for (const [key, audit] of Object.entries(auditByLeadId)) {
+      if (audit && typeof audit === 'object') {
+        auditLookup.set(key.trim().toUpperCase(), audit);
+      }
+    }
+  }
+
+  if (evidenceLookup.size === 0 && auditLookup.size === 0) {
+    return { mergedLeads: leads, hasChanges: false };
+  }
+
+  let hasChanges = false;
+  const mergedLeads = leads.map((lead) => {
+    const key = String(lead.id || '').trim().toUpperCase();
+    const serverImgs = evidenceLookup.get(key);
+    const serverAudit = auditLookup.get(key);
+
+    let nextLead = lead;
+    let leadChanged = false;
+
+    if (serverImgs && serverImgs.length > 0) {
+      const existing = Array.isArray(lead.evidenceImages) ? lead.evidenceImages : [];
+      const existingIds = new Set(existing.map((img) => img.id));
+      const existingSrcs = new Set(
+        existing.map((img) => (img.url || img.dataUrl || img.imageUrl || '').trim()).filter(Boolean)
+      );
+
+      const additions = serverImgs.filter((srv) => {
+        const srvSrc = (srv.url || srv.dataUrl || srv.imageUrl || '').trim();
+        if (!srvSrc) return false;
+        if (existingIds.has(srv.id)) return false;
+        if (existingSrcs.has(srvSrc)) return false;
+        return true;
+      });
+
+      if (additions.length > 0) {
+        leadChanged = true;
+        nextLead = {
+          ...nextLead,
+          evidenceImages: [...existing, ...additions],
+          hasMockup: true,
+          mockupUploadedAt: nextLead.mockupUploadedAt || additions[additions.length - 1].uploadedAt,
+        };
+      }
+    }
+
+    if (serverAudit) {
+      const currentSerialized = nextLead.auditNotes ? JSON.stringify(nextLead.auditNotes) : '';
+      const serverSerialized = JSON.stringify(serverAudit);
+      if (currentSerialized !== serverSerialized) {
+        leadChanged = true;
+        nextLead = {
+          ...nextLead,
+          auditNotes: serverAudit,
+        };
+      }
+    }
+
+    if (leadChanged) {
+      hasChanges = true;
+      return nextLead;
+    }
+    return lead;
+  });
+
+  return { mergedLeads, hasChanges };
+}
+
+export async function fetchServerLeadUpdates(): Promise<{
+  evidenceByLeadId: Record<string, EvidenceImage[]>;
+  auditByLeadId: Record<string, AuditNotesData>;
+} | null> {
+  if (typeof fetch === 'undefined') return null;
+  try {
+    const res = await fetch('/api/leads/evidence', { cache: 'no-store' });
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      evidenceByLeadId?: Record<string, EvidenceImage[]>;
+      auditByLeadId?: Record<string, AuditNotesData>;
+    };
+    return {
+      evidenceByLeadId: data?.evidenceByLeadId || {},
+      auditByLeadId: data?.auditByLeadId || {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchServerEvidenceByLeadId(): Promise<Record<string, EvidenceImage[]> | null> {
+  const updates = await fetchServerLeadUpdates();
+  return updates?.evidenceByLeadId || null;
+}
+
 

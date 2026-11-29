@@ -12,9 +12,24 @@ export function isSupportedEvidenceFile(file: File): boolean {
   return ALLOWED_IMAGE_EXTENSIONS.test(file.name);
 }
 
+export function getEvidenceImageSrc(image: Partial<EvidenceImage> | null | undefined): string {
+  if (!image) return '';
+  const raw = (image.dataUrl || image.url || image.imageUrl || '').trim();
+  if (!raw) return '';
+  if (
+    raw.startsWith('data:image/') ||
+    raw.startsWith('/') ||
+    raw.startsWith('https://') ||
+    raw.startsWith('http://')
+  ) {
+    return raw;
+  }
+  return '';
+}
+
 export function getLeadEvidenceImages(lead: ChannelLead): EvidenceImage[] {
   if (!lead || !Array.isArray(lead.evidenceImages)) return [];
-  return lead.evidenceImages.slice(0, MAX_EVIDENCE_IMAGES);
+  return lead.evidenceImages.filter((img) => Boolean(getEvidenceImageSrc(img)));
 }
 
 export function getLeadEvidenceCount(lead: ChannelLead): number {
@@ -174,12 +189,35 @@ export async function replaceEvidenceImageOnLead(
   }
 }
 
+export async function deleteServerEvidenceImage(
+  leadId: string,
+  imageId: string
+): Promise<void> {
+  if (typeof fetch === 'undefined') return;
+  try {
+    await fetch(
+      `/api/leads/${encodeURIComponent(leadId)}/evidence/${encodeURIComponent(imageId)}`,
+      { method: 'DELETE' }
+    );
+  } catch {
+    // Non-fatal if offline
+  }
+}
+
 export function deleteEvidenceImageFromLead(
   lead: ChannelLead,
   imageId: string
 ): ChannelLead {
   const existing = getLeadEvidenceImages(lead);
+  const removed = existing.find((img) => img.id === imageId);
   const nextImages = existing.filter((img) => img.id !== imageId);
+
+  if (removed) {
+    const src = getEvidenceImageSrc(removed);
+    if (removed.source === 'pixelboost' || src.startsWith('/api/evidence/')) {
+      void deleteServerEvidenceImage(lead.id, imageId);
+    }
+  }
 
   return {
     ...lead,
@@ -195,9 +233,11 @@ export async function downloadEvidenceImage(
   slotIndex: number
 ): Promise<void> {
   const filename = getEvidenceDownloadFilename(leadName, slotIndex);
+  const src = getEvidenceImageSrc(image);
+  if (!src) return;
 
   try {
-    const pngBlob = await base64ToPngBlob(image.dataUrl);
+    const pngBlob = await base64ToPngBlob(src);
     const url = URL.createObjectURL(pngBlob);
     const a = document.createElement('a');
     a.href = url;
@@ -207,8 +247,25 @@ export async function downloadEvidenceImage(
     document.body.removeChild(a);
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch {
+    try {
+      const response = await fetch(src);
+      if (response.ok) {
+        const blob = await response.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        return;
+      }
+    } catch {
+      // Fallback to direct link below
+    }
     const a = document.createElement('a');
-    a.href = image.dataUrl;
+    a.href = src;
     a.download = filename;
     document.body.appendChild(a);
     a.click();

@@ -16,6 +16,9 @@ import {
   loadChannelLeads,
   saveChannelLeads,
   hydrateChannelLeadsFromBackup,
+  syncChannelLeadsMetadataToServer,
+  fetchServerLeadUpdates,
+  mergeServerEvidenceIntoLeads,
 } from './utils/channelStorage';
 import { loadInboxLeads } from './utils/inboxStorage';
 import { loadBackstageLeads } from './utils/backstageStorage';
@@ -66,7 +69,43 @@ export default function App() {
   const isInternalSaveRef = React.useRef(false);
   const [storageWarning, setStorageWarning] = useState<string | null>(null);
 
-  // Hydrate any missing sequences or offloaded evidence images from IndexedDB backup on startup
+  const combinedLeadsRef = React.useRef<ChannelLead[]>(combinedLeads);
+  const instagramLeadsRef = React.useRef<ChannelLead[]>(instagramLeads);
+  combinedLeadsRef.current = combinedLeads;
+  instagramLeadsRef.current = instagramLeads;
+
+  const pullServerEvidence = React.useCallback(async () => {
+    const serverUpdates = await fetchServerLeadUpdates();
+    if (!serverUpdates) return;
+    const { evidenceByLeadId, auditByLeadId } = serverUpdates;
+
+    const combinedRes = mergeServerEvidenceIntoLeads(
+      combinedLeadsRef.current,
+      evidenceByLeadId,
+      auditByLeadId
+    );
+    if (combinedRes.hasChanges) {
+      setCombinedLeads(combinedRes.mergedLeads);
+      isInternalSaveRef.current = true;
+      saveChannelLeads('combined', combinedRes.mergedLeads);
+      isInternalSaveRef.current = false;
+    }
+
+    const igRes = mergeServerEvidenceIntoLeads(
+      instagramLeadsRef.current,
+      evidenceByLeadId,
+      auditByLeadId
+    );
+    if (igRes.hasChanges) {
+      setInstagramLeads(igRes.mergedLeads);
+      isInternalSaveRef.current = true;
+      saveChannelLeads('instagram', igRes.mergedLeads);
+      isInternalSaveRef.current = false;
+    }
+  }, []);
+
+  // Hydrate any missing sequences or offloaded evidence images from IndexedDB backup on startup,
+  // sync lead metadata to SQLite backend, and merge any server-uploaded PixelBoost evidence images
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -75,17 +114,45 @@ export default function App() {
         hydrateChannelLeadsFromBackup('instagram'),
       ]);
       if (cancelled) return;
+      const latestCombined = hydratedCombined ?? combinedLeadsRef.current;
+      const latestIg = hydratedIg ?? instagramLeadsRef.current;
       if (hydratedCombined) {
         setCombinedLeads(hydratedCombined);
       }
       if (hydratedIg) {
         setInstagramLeads(hydratedIg);
       }
+
+      await Promise.all([
+        syncChannelLeadsMetadataToServer('combined', latestCombined),
+        syncChannelLeadsMetadataToServer('instagram', latestIg),
+      ]);
+      if (!cancelled) {
+        await pullServerEvidence();
+      }
     })();
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [pullServerEvidence]);
+
+  // Refresh server-received evidence images when returning to the CRM tab/window
+  React.useEffect(() => {
+    const handleFocus = () => {
+      void pullServerEvidence();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void pullServerEvidence();
+      }
+    };
+    window.addEventListener('focus', handleFocus);
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [pullServerEvidence]);
 
   // Listen for pipeline freeze, inbox, backstage, channel storage, and diagnostic data repair changes across components
   React.useEffect(() => {
@@ -149,6 +216,7 @@ export default function App() {
     isInternalSaveRef.current = true;
     saveChannelLeads('combined', updated);
     isInternalSaveRef.current = false;
+    void syncChannelLeadsMetadataToServer('combined', updated);
   };
 
   const handleUpdateInstagramLeads = (updated: ChannelLead[]) => {
@@ -156,6 +224,7 @@ export default function App() {
     isInternalSaveRef.current = true;
     saveChannelLeads('instagram', updated);
     isInternalSaveRef.current = false;
+    void syncChannelLeadsMetadataToServer('instagram', updated);
   };
 
   const todayStr = getLocalTodayStr();

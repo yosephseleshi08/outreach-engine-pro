@@ -2728,7 +2728,13 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
 
       {/* Evidence Locker Viewer Modal (Dispatch Verification & Instant Download) */}
       <EvidenceViewerModal
-        lead={evidenceModalLead}
+        lead={
+          evidenceModalLead
+            ? [...(combinedLeads || []), ...(instagramLeads || [])].find(
+                (l) => l.id === evidenceModalLead.id
+              ) || evidenceModalLead
+            : null
+        }
         isOpen={Boolean(evidenceModalLead)}
         onClose={() => setEvidenceModalLead(null)}
         onUpdateLead={(updated) => {
