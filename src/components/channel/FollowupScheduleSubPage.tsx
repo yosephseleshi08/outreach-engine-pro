@@ -716,7 +716,7 @@ export function FollowupScheduleSubPage({
 
                     <div className="flex items-center gap-2 flex-wrap">
                       {renderNoteButton(lead)}
-                      {(stageNumber === 8 || stageNumber === 14 || getLeadEvidenceCount(lead) > 0) && (
+                      {stageNumber === 8 && (
                         <button
                           type="button"
                           onClick={() => setEvidenceModalLead(lead)}
@@ -1334,23 +1334,6 @@ export function FollowupScheduleSubPage({
 
                       <div className="flex items-center gap-2 flex-wrap">
                         {renderNoteButton(lead)}
-                        <button
-                          type="button"
-                          onClick={() => setEvidenceModalLead(lead)}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1.5 cursor-pointer border ${
-                            getLeadEvidenceCount(lead) > 0
-                              ? 'bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 border-purple-500/40 shadow-sm'
-                              : 'bg-white/5 hover:bg-white/10 text-slate-300 border-white/10'
-                          }`}
-                          title="View and download stored mockup screenshots"
-                        >
-                          <span>📸 View Evidence</span>
-                          {getLeadEvidenceCount(lead) > 0 && (
-                            <span className="px-1.5 py-0.2 rounded-full bg-purple-500/30 text-[10px] font-mono text-purple-100">
-                              {getLeadEvidenceCount(lead)}
-                            </span>
-                          )}
-                        </button>
 
                         <button
                           type="button"

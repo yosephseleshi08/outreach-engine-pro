@@ -102,6 +102,8 @@ interface LeadsSubPageProps {
   onUpdateLeads: (leads: ChannelLead[]) => void;
   onNavigateToChannel?: (channel: MultiChannelType) => void;
   onNavigateToBackstage?: () => void;
+  focusedLeadId?: string | null;
+  onClearFocusedLead?: () => void;
 }
 
 interface SortableLeadRowProps {
@@ -110,6 +112,8 @@ interface SortableLeadRowProps {
   lockReason: LeadLockReason;
   isDndEnabled: boolean;
   isSelected: boolean;
+  isHighlighted?: boolean;
+  registerRowRef?: (id: string, el: HTMLTableRowElement | null) => void;
   onToggleSelect: (id: string) => void;
   onMoveToNumber: (leadId: string, targetNumber: number) => void;
   onOpenEditPrompt: (lead: ChannelLead) => void;
@@ -123,6 +127,8 @@ function SortableLeadRow({
   lockReason,
   isDndEnabled,
   isSelected,
+  isHighlighted,
+  registerRowRef,
   onToggleSelect,
   onMoveToNumber,
   onOpenEditPrompt,
@@ -217,9 +223,15 @@ function SortableLeadRow({
       ? 'Locked: Already warmed up — position & ID cannot be changed'
       : '';
 
+  const combinedRowRef = (el: HTMLTableRowElement | null) => {
+    setNodeRef(el);
+    registerRowRef?.(lead.id, el);
+  };
+
   return (
     <tr
-      ref={setNodeRef}
+      ref={combinedRowRef}
+      data-lead-row-id={lead.id}
       style={dragStyle}
       {...(canDrag ? attributes : {})}
       {...(canDrag ? listeners : {})}
@@ -231,6 +243,10 @@ function SortableLeadRow({
           : 'hover:bg-white/[0.02]'
       } ${dayStyle.borderClass} ${dayStyle.tintClass} ${
         isDueToday ? 'ring-1 ring-emerald-500/40 bg-emerald-950/20' : ''
+      } ${
+        isHighlighted
+          ? 'ring-2 ring-inset ring-indigo-400 bg-indigo-500/20 shadow-lg shadow-indigo-500/20'
+          : ''
       } ${
         isDragging
           ? 'relative z-20 bg-slate-800/95 ring-2 ring-indigo-500/70 shadow-2xl shadow-black/70 opacity-95'
@@ -477,10 +493,14 @@ export function LeadsSubPage({
   onUpdateLeads,
   onNavigateToChannel,
   onNavigateToBackstage,
+  focusedLeadId,
+  onClearFocusedLead,
 }: LeadsSubPageProps) {
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set());
+  const [highlightedLeadId, setHighlightedLeadId] = useState<string | null>(null);
+  const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
   const [backstageToast, setBackstageToast] = useState<string | null>(null);
   const [duplicateAlert, setDuplicateAlert] = useState<{
     message: string;
@@ -662,6 +682,42 @@ export function LeadsSubPage({
     }
     return result;
   }, [sortedLeads, selectedVoiceFilter, searchQuery]);
+
+  // Deep-link focus: scroll to & highlight a lead navigated from the Evidence tab
+  useEffect(() => {
+    if (!focusedLeadId) return;
+    const existsInWorkspace = leads.some((l) => l.id === focusedLeadId);
+    if (!existsInWorkspace) {
+      onClearFocusedLead?.();
+      return;
+    }
+
+    const isVisible = filteredLeads.some((l) => l.id === focusedLeadId);
+    if (!isVisible) {
+      setSearchQuery('');
+      setSelectedVoiceFilter('all');
+      return;
+    }
+
+    setHighlightedLeadId(focusedLeadId);
+    const rafId = requestAnimationFrame(() => {
+      const rowEl = rowRefs.current[focusedLeadId];
+      if (rowEl) {
+        rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    });
+    onClearFocusedLead?.();
+
+    return () => cancelAnimationFrame(rafId);
+  }, [focusedLeadId, leads, filteredLeads, onClearFocusedLead]);
+
+  useEffect(() => {
+    if (!highlightedLeadId) return;
+    const timer = setTimeout(() => {
+      setHighlightedLeadId(null);
+    }, 3500);
+    return () => clearTimeout(timer);
+  }, [highlightedLeadId]);
 
   // Drag-and-drop ID reordering sensors & handlers
   const sensors = useSensors(
@@ -1873,6 +1929,10 @@ export function LeadsSubPage({
                         lockReason={getLeadLockReason(lead)}
                         isDndEnabled={!isFiltered}
                         isSelected={selectedLeadIds.has(lead.id)}
+                        isHighlighted={highlightedLeadId === lead.id}
+                        registerRowRef={(id, el) => {
+                          rowRefs.current[id] = el;
+                        }}
                         onToggleSelect={toggleSelectLead}
                         onMoveToNumber={handleMoveLeadToNumber}
                         onOpenEditPrompt={handleOpenEditPrompt}

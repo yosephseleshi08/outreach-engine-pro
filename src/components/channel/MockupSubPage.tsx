@@ -29,9 +29,15 @@ interface MockupSubPageProps {
   channel: MultiChannelType;
   leads: ChannelLead[];
   onUpdateLeads: (leads: ChannelLead[]) => void;
+  onNavigateToLead?: (leadId: string) => void;
 }
 
-export function MockupSubPage({ channel, leads, onUpdateLeads }: MockupSubPageProps) {
+export function MockupSubPage({
+  channel,
+  leads,
+  onUpdateLeads,
+  onNavigateToLead,
+}: MockupSubPageProps) {
   const [loadingKeys, setLoadingKeys] = useState<Record<string, boolean>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
@@ -278,12 +284,22 @@ export function MockupSubPage({ channel, leads, onUpdateLeads }: MockupSubPagePr
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2.5 flex-wrap">
-                      <span className="font-mono text-xs font-semibold text-indigo-400 bg-indigo-500/10 px-2.5 py-1 rounded-md border border-indigo-500/20">
+                      <button
+                        type="button"
+                        onClick={() => onNavigateToLead?.(lead.id)}
+                        className="font-mono text-xs font-semibold text-indigo-400 bg-indigo-500/10 hover:bg-indigo-500/25 hover:text-indigo-200 px-2.5 py-1 rounded-md border border-indigo-500/20 hover:border-indigo-400/50 transition-colors cursor-pointer"
+                        title={`Jump to ${lead.id} in Leads workspace`}
+                      >
                         {lead.id}
-                      </span>
-                      <h3 className="font-bold text-sm sm:text-base text-slate-100 font-['Outfit'] truncate">
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onNavigateToLead?.(lead.id)}
+                        className="font-bold text-sm sm:text-base text-slate-100 hover:text-indigo-300 hover:underline underline-offset-4 font-['Outfit'] truncate text-left transition-colors cursor-pointer"
+                        title={`Open ${lead.name} in Leads workspace`}
+                      >
                         {lead.name}
-                      </h3>
+                      </button>
                       <span
                         className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-full border ${
                           images.length > 0

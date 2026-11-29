@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Mail,
   Instagram,
@@ -49,6 +49,11 @@ export function ChannelWorkspace({
   onUpdateFacebookLeads,
 }: ChannelWorkspaceProps) {
   const [activeSubTab, setActiveSubTab] = useState<MultiChannelSubTab>('leads');
+  const [focusedLeadId, setFocusedLeadId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFocusedLeadId(null);
+  }, [channel]);
 
   const getChannelIcon = () => {
     switch (channel) {
@@ -194,7 +199,10 @@ export function ChannelWorkspace({
             <button
               key={tab.id}
               type="button"
-              onClick={() => setActiveSubTab(tab.id)}
+              onClick={() => {
+                setFocusedLeadId(null);
+                setActiveSubTab(tab.id);
+              }}
               className={`flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold whitespace-nowrap transition-all cursor-pointer ${
                 isActive
                   ? `${theme.activeTab} shadow-lg`
@@ -230,6 +238,8 @@ export function ChannelWorkspace({
             onUpdateLeads={onUpdateLeads}
             onNavigateToChannel={onNavigateToChannel}
             onNavigateToBackstage={onNavigateToBackstage}
+            focusedLeadId={focusedLeadId}
+            onClearFocusedLead={() => setFocusedLeadId(null)}
           />
         )}
 
@@ -263,6 +273,10 @@ export function ChannelWorkspace({
             channel={channel}
             leads={leads}
             onUpdateLeads={onUpdateLeads}
+            onNavigateToLead={(leadId) => {
+              setFocusedLeadId(leadId);
+              setActiveSubTab('leads');
+            }}
           />
         )}
       </div>

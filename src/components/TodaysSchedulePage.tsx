@@ -2055,7 +2055,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                             <span>{lead.quickNote ? 'Edit Note' : 'Add Note'}</span>
                           </button>
 
-                          {(stageNumber === 8 || stageNumber === 14 || getLeadEvidenceCount(lead) > 0) && (
+                          {stageNumber === 8 && (
                             <button
                               type="button"
                               onClick={() => setEvidenceModalLead(lead)}
@@ -2386,7 +2386,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                             <span>{lead.quickNote ? 'Edit Note' : 'Add Note'}</span>
                           </button>
 
-                          {(stageNumber === 8 || stageNumber === 14 || getLeadEvidenceCount(lead) > 0) && (
+                          {stageNumber === 8 && (
                             <button
                               type="button"
                               onClick={() => setEvidenceModalLead(lead)}
