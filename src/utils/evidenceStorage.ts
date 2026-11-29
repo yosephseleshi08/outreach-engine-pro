@@ -28,9 +28,19 @@ export function getEvidenceSlug(leadName: string): string {
   return cleaned || 'lead';
 }
 
+function sanitizeDownloadLeadName(leadName: string): string {
+  const cleaned = (leadName || '')
+    .replace(/[<>:"/\\|?*\x00-\x1F]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  return cleaned || 'lead';
+}
+
 export function getEvidenceDownloadFilename(leadName: string, slotIndex: number): string {
-  const slug = getEvidenceSlug(leadName);
-  return `${slug}-mockup-${slotIndex + 1}.png`;
+  const safeName = sanitizeDownloadLeadName(leadName);
+  return slotIndex > 0 ? `${safeName} (${slotIndex + 1}).png` : `${safeName}.png`;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
