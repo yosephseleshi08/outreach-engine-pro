@@ -28,6 +28,12 @@ db.exec(`
     audit_notes TEXT,
     updated_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS command_center_data (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL
+  );
 `);
 
 // Ensure channel_leads and legacy leads tables have required columns
@@ -158,6 +164,47 @@ function sanitizeAuditPayload(
   return clean;
 }
 
+function sanitizeJsonValue(value: unknown, depth = 0): unknown {
+  if (depth > 20) return null;
+  if (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean'
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeJsonValue(item, depth + 1));
+  }
+  if (typeof value === 'object') {
+    const clean: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        continue;
+      }
+      if (val !== undefined) {
+        clean[key] = sanitizeJsonValue(val, depth + 1);
+      }
+    }
+    return clean;
+  }
+  return null;
+}
+
+function safeParseJsonObject(raw: unknown): Record<string, unknown> {
+  if (typeof raw !== 'string' || !raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return {};
+  } catch {
+    return {};
+  }
+}
+
 function inferChannelFromLeadId(leadId: string): 'instagram' | 'combined' {
   return /^IG-/i.test(leadId) ? 'instagram' : 'combined';
 }
@@ -271,7 +318,11 @@ function verifyCrmBearerToken(authHeader: string | undefined): {
   return { ok: true, status: 200 };
 }
 
-function applyAllowlistedCors(req: Request, res: Response): void {
+function applyAllowlistedCors(
+  req: Request,
+  res: Response,
+  allowedMethods = 'POST, OPTIONS'
+): void {
   const origin = req.get('origin');
   if (!origin) return;
 
@@ -292,7 +343,7 @@ function applyAllowlistedCors(req: Request, res: Response): void {
   if (isSameHost || allowedList.includes(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', allowedMethods);
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
   }
 }
@@ -676,6 +727,78 @@ app.delete('/api/leads/:leadId/evidence/:imageId', (req: Request, res: Response)
   }
 
   return res.json({ success: true });
+});
+
+// 0.75. Command Center Workspace State Sync
+app.options('/api/command-center/data', (req: Request, res: Response) => {
+  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS');
+  return res.status(204).end();
+});
+
+app.get('/api/command-center/data', (req: Request, res: Response) => {
+  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS');
+  const auth = verifyCrmBearerToken(req.get('authorization'));
+  if (!auth.ok) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
+
+  try {
+    const row = db
+      .prepare(`SELECT data FROM command_center_data WHERE id = ?`)
+      .get('default') as { data: string } | undefined;
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(safeParseJsonObject(row?.data));
+  } catch (err) {
+    console.error('Failed to read Command Center data:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to retrieve Command Center data.',
+    });
+  }
+});
+
+app.post('/api/command-center/data', (req: Request, res: Response) => {
+  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS');
+  const auth = verifyCrmBearerToken(req.get('authorization'));
+  if (!auth.ok) {
+    return res.status(auth.status).json({ success: false, error: auth.error });
+  }
+
+  if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+    return res.status(400).json({
+      success: false,
+      error: 'Request body must be a valid JSON object.',
+    });
+  }
+
+  const sanitized = sanitizeJsonValue(req.body) as Record<string, unknown>;
+  const serialized = JSON.stringify(sanitized);
+  if (Buffer.byteLength(serialized, 'utf8') > 5 * 1024 * 1024) {
+    return res.status(400).json({
+      success: false,
+      error: 'Payload exceeds 5MB limit.',
+    });
+  }
+
+  try {
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO command_center_data (id, data, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         data = excluded.data,
+         updated_at = excluded.updated_at`
+    ).run('default', serialized, nowIso);
+
+    return res.json({ success: true });
+  } catch (err) {
+    console.error('Failed to save Command Center data:', err);
+    return res.status(500).json({
+      success: false,
+      error: 'Failed to save Command Center data.',
+    });
+  }
 });
 
 // 1. Instagram Lead Extractor (Pure Heuristic / Regex, No LLM)
