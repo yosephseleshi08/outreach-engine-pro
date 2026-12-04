@@ -280,35 +280,12 @@ export async function replaceEvidenceImageOnLead(
   }
 }
 
-export async function deleteServerEvidenceImage(
-  leadId: string,
-  imageId: string
-): Promise<void> {
-  if (typeof fetch === 'undefined') return;
-  try {
-    await fetch(
-      `/api/leads/${encodeURIComponent(leadId)}/evidence/${encodeURIComponent(imageId)}`,
-      { method: 'DELETE' }
-    );
-  } catch {
-    // Non-fatal if offline
-  }
-}
-
 export function deleteEvidenceImageFromLead(
   lead: ChannelLead,
   imageId: string
 ): ChannelLead {
   const existing = getLeadEvidenceImages(lead);
-  const removed = existing.find((img) => img.id === imageId);
   const nextImages = existing.filter((img) => img.id !== imageId);
-
-  if (removed) {
-    const src = getEvidenceImageSrc(removed);
-    if (removed.source === 'pixelboost' || src.startsWith('/api/evidence/')) {
-      void deleteServerEvidenceImage(lead.id, imageId);
-    }
-  }
 
   return {
     ...lead,

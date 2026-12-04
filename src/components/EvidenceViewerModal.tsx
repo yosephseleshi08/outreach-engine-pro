@@ -22,7 +22,6 @@ import {
   deleteEvidenceImageFromLead,
   downloadEvidenceImage,
 } from '../utils/evidenceStorage';
-import { AuditNotesPanel } from './AuditNotesPanel';
 
 interface EvidenceViewerModalProps {
   lead: ChannelLead | null;
@@ -218,11 +217,6 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           onChange={(e) => handleUpscaleFiles(e.target.files)}
         />
 
-        {/* Technical Audit Notes (Lead Qualifier) */}
-        {lead.auditNotes && (
-          <AuditNotesPanel auditNotes={lead.auditNotes} compact />
-        )}
-
         {/* Evidence Content */}
         {images.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/15 bg-slate-950/60 p-10 text-center space-y-3">
@@ -298,11 +292,6 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                       <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-[10px] font-mono font-bold text-white">
                         #{idx + 1}
                       </span>
-                      {image.source === 'pixelboost' && (
-                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-indigo-600/85 border border-indigo-400/40 text-[10px] font-mono font-bold text-white">
-                          PixelBoost
-                        </span>
-                      )}
                       {image.source === 'webgl2-4k' && (
                         <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-emerald-600/90 border border-emerald-400/40 text-[10px] font-mono font-bold text-white">
                           4K PNG

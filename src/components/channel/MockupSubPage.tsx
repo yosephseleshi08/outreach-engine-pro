@@ -27,7 +27,6 @@ import {
   downloadEvidenceImage,
 } from '../../utils/evidenceStorage';
 import { TestLinkButton } from '../TestLinkButton';
-import { AuditNotesPanel } from '../AuditNotesPanel';
 
 interface MockupSubPageProps {
   channel: MultiChannelType;
@@ -469,11 +468,6 @@ export function MockupSubPage({
                   </div>
                 </div>
 
-                {/* Technical Audit Notes (Lead Qualifier) */}
-                {lead.auditNotes && (
-                  <AuditNotesPanel auditNotes={lead.auditNotes} />
-                )}
-
                 {/* Thumbnails Grid (Up to 3) */}
                 {images.length === 0 ? (
                   <div
@@ -522,11 +516,6 @@ export function MockupSubPage({
                             <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] font-mono font-bold text-white">
                               #{idx + 1}
                             </span>
-                            {image.source === 'pixelboost' && (
-                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-indigo-600/85 border border-indigo-400/40 text-[10px] font-mono font-bold text-white">
-                                PixelBoost
-                              </span>
-                            )}
                             {image.source === 'webgl2-4k' && (
                               <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-emerald-600/90 border border-emerald-400/40 text-[10px] font-mono font-bold text-white">
                                 4K PNG

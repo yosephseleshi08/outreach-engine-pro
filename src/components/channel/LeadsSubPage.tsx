@@ -477,30 +477,25 @@ function SortableLeadRow({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => onOpenEvidence(lead)}
             className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-sm ${
-              evidenceCount > 0 || lead.auditNotes
+              evidenceCount > 0
                 ? 'bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 hover:text-white border border-purple-500/40 shadow-purple-500/10'
                 : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10'
             }`}
             title={
-              evidenceCount > 0 || lead.auditNotes
-                ? `View ${evidenceCount} evidence image${evidenceCount === 1 ? '' : 's'}${lead.auditNotes ? ' & technical audit' : ''} for ${lead.name}`
+              evidenceCount > 0
+                ? `View ${evidenceCount} evidence image${evidenceCount === 1 ? '' : 's'} for ${lead.name}`
                 : 'View or upload evidence screenshots'
             }
           >
             <Camera
               className={`w-3.5 h-3.5 shrink-0 ${
-                evidenceCount > 0 || lead.auditNotes ? 'text-purple-300' : 'text-slate-400'
+                evidenceCount > 0 ? 'text-purple-300' : 'text-slate-400'
               }`}
             />
             <span>Evidence</span>
             {evidenceCount > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-purple-500/35 text-purple-100 text-[10px] font-mono font-bold tabular-nums">
                 {evidenceCount}
-              </span>
-            )}
-            {lead.auditNotes && (
-              <span className="px-1.5 py-0.2 rounded-full bg-emerald-500/25 text-emerald-300 border border-emerald-500/35 text-[9px] font-mono font-bold uppercase">
-                Audit
               </span>
             )}
           </button>
