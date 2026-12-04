@@ -56,16 +56,28 @@ const COMMAND_CENTER_ALLOWED_ORIGINS = [
   'https://ridge-command-center.ridgewebstudio.com',
 ];
 
+function normalizeOriginKey(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
 function getCorsHeaders(request: Request, env: CfEnv): Record<string, string> {
   const origin = request.headers.get('origin');
-  if (!origin) return {};
+  if (!origin) {
+    return { Vary: 'Origin' };
+  }
 
-  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const normalizedOrigin = normalizeOriginKey(origin);
   const allowedList = new Set([
-    ...COMMAND_CENTER_ALLOWED_ORIGINS,
+    ...COMMAND_CENTER_ALLOWED_ORIGINS.map(normalizeOriginKey),
     ...readEnvString(env, 'ALLOWED_ORIGINS')
       .split(',')
-      .map((s) => s.trim().replace(/\/+$/, ''))
+      .map(normalizeOriginKey)
       .filter(Boolean),
   ]);
 
@@ -73,22 +85,22 @@ function getCorsHeaders(request: Request, env: CfEnv): Record<string, string> {
   try {
     const reqUrl = new URL(request.url);
     const originUrl = new URL(origin);
-    isSameHost = reqUrl.host === originUrl.host;
+    isSameHost = reqUrl.host.toLowerCase() === originUrl.host.toLowerCase();
   } catch {
     isSameHost = false;
   }
 
-  if (isSameHost || allowedList.has(normalizedOrigin)) {
+  if (isSameHost || (normalizedOrigin && allowedList.has(normalizedOrigin))) {
     return {
       'Access-Control-Allow-Origin': origin,
-      Vary: 'Origin',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
       'Access-Control-Max-Age': '86400',
+      Vary: 'Origin',
     };
   }
 
-  return {};
+  return { Vary: 'Origin' };
 }
 
 function jsonResponse(

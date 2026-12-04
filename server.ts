@@ -322,36 +322,46 @@ const COMMAND_CENTER_ALLOWED_ORIGINS = [
   'https://ridge-command-center.ridgewebstudio.com',
 ];
 
+function normalizeOriginKey(value: string): string {
+  const trimmed = value.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    return new URL(trimmed).origin.toLowerCase();
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
 function applyAllowlistedCors(
   req: Request,
   res: Response,
   allowedMethods = 'POST, OPTIONS',
   extraAllowedOrigins: string[] = []
 ): void {
+  res.setHeader('Vary', 'Origin');
   const origin = req.get('origin');
   if (!origin) return;
 
-  const normalizedOrigin = origin.replace(/\/+$/, '');
-  const forwardedHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
+  const normalizedOrigin = normalizeOriginKey(origin);
+  const forwardedHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim().toLowerCase();
   const allowedList = new Set([
-    ...extraAllowedOrigins.map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean),
+    ...extraAllowedOrigins.map(normalizeOriginKey).filter(Boolean),
     ...(process.env.ALLOWED_ORIGINS || '')
       .split(',')
-      .map((s) => s.trim().replace(/\/+$/, ''))
+      .map(normalizeOriginKey)
       .filter(Boolean),
   ]);
 
   let isSameHost = false;
   try {
     const parsedOrigin = new URL(origin);
-    isSameHost = Boolean(forwardedHost && parsedOrigin.host === forwardedHost);
+    isSameHost = Boolean(forwardedHost && parsedOrigin.host.toLowerCase() === forwardedHost);
   } catch {
     isSameHost = false;
   }
 
-  if (isSameHost || allowedList.has(normalizedOrigin)) {
+  if (isSameHost || (normalizedOrigin && allowedList.has(normalizedOrigin))) {
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', allowedMethods);
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
     res.setHeader('Access-Control-Max-Age', '86400');

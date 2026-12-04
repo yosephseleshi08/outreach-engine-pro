@@ -1,10 +1,16 @@
 import { ChannelLead, EvidenceImage } from '../types';
 import { compressImageFile, base64ToPngBlob } from './imageCompressor';
+import { upscaleImageTo4K } from './imageUpscaler';
 
 export const MAX_EVIDENCE_IMAGES = 3;
 
-const ALLOWED_IMAGE_EXTENSIONS = /\.(png|jpe?g)$/i;
-const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg']);
+const ALLOWED_IMAGE_EXTENSIONS = /\.(png|jpe?g|webp)$/i;
+const ALLOWED_MIME_TYPES = new Set(['image/png', 'image/jpeg', 'image/jpg', 'image/webp']);
+
+export interface AddEvidenceOptions {
+  preserveResolution?: boolean;
+  source?: string;
+}
 
 export function isSupportedEvidenceFile(file: File): boolean {
   if (ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) return true;
@@ -75,11 +81,14 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 /**
- * Converts an uploaded PNG/JPG file into a Base64 data URL suitable for LocalStorage persistence.
- * Keeps crisp small files intact (< 180KB) and compresses larger screenshots cleanly so LocalStorage quota stays healthy.
+ * Converts an uploaded PNG/JPG file into a Base64 data URL suitable for LocalStorage/IndexedDB persistence.
+ * Preserves full PNG resolution when preserveResolution is true (e.g. 4K WebGL2 upscaled images).
  */
-export async function processEvidenceFileToBase64(file: File): Promise<string> {
-  if (file.size <= 180 * 1024) {
+export async function processEvidenceFileToBase64(
+  file: File,
+  preserveResolution = false
+): Promise<string> {
+  if (preserveResolution || file.size <= 180 * 1024) {
     try {
       return await readFileAsDataUrl(file);
     } catch {
@@ -91,7 +100,8 @@ export async function processEvidenceFileToBase64(file: File): Promise<string> {
 
 export async function addEvidenceImagesToLead(
   lead: ChannelLead,
-  files: File[]
+  files: File[],
+  options: AddEvidenceOptions = {}
 ): Promise<{
   updatedLead: ChannelLead;
   addedCount: number;
@@ -119,17 +129,18 @@ export async function addEvidenceImagesToLead(
     }
 
     if (!isSupportedEvidenceFile(file)) {
-      errors.push(`"${file.name}" is not a PNG or JPG image.`);
+      errors.push(`"${file.name}" is not a PNG, JPG, or WebP image.`);
       continue;
     }
 
     try {
-      const dataUrl = await processEvidenceFileToBase64(file);
+      const dataUrl = await processEvidenceFileToBase64(file, options.preserveResolution);
       nextImages.push({
         id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         dataUrl,
         fileName: file.name,
         uploadedAt: new Date().toISOString(),
+        ...(options.source ? { source: options.source } : {}),
       });
       addedCount++;
     } catch (err) {
@@ -150,6 +161,86 @@ export async function addEvidenceImagesToLead(
   };
 
   return { updatedLead, addedCount, errors };
+}
+
+export async function upscaleAndAddEvidenceImagesToLead(
+  lead: ChannelLead,
+  files: File[]
+): Promise<{
+  updatedLead: ChannelLead;
+  addedCount: number;
+  upscaledCount: number;
+  errors: string[];
+  warnings: string[];
+  lastOutputSize?: { width: number; height: number };
+}> {
+  const existing = getLeadEvidenceImages(lead);
+  const remainingSlots = MAX_EVIDENCE_IMAGES - existing.length;
+  const errors: string[] = [];
+  const warnings: string[] = [];
+
+  if (remainingSlots <= 0) {
+    return {
+      updatedLead: lead,
+      addedCount: 0,
+      upscaledCount: 0,
+      errors: [`Evidence locker is full (maximum ${MAX_EVIDENCE_IMAGES} images per lead).`],
+      warnings,
+    };
+  }
+
+  let workingLead = lead;
+  let totalAdded = 0;
+  let upscaledCount = 0;
+  let lastOutputSize: { width: number; height: number } | undefined;
+
+  for (const file of files) {
+    if (getLeadEvidenceImages(workingLead).length >= MAX_EVIDENCE_IMAGES) {
+      errors.push(`Skipped "${file.name}" — max ${MAX_EVIDENCE_IMAGES} screenshots allowed per lead.`);
+      continue;
+    }
+
+    if (!isSupportedEvidenceFile(file)) {
+      errors.push(`"${file.name}" is not a PNG, JPG, or WebP image.`);
+      continue;
+    }
+
+    try {
+      const result = await upscaleImageTo4K(file);
+      if (result.warning && !warnings.includes(result.warning)) {
+        warnings.push(result.warning);
+      }
+
+      const saveResult = await addEvidenceImagesToLead(workingLead, [result.file], {
+        preserveResolution: result.usedWebGL2,
+        source: result.usedWebGL2 ? 'webgl2-4k' : undefined,
+      });
+
+      if (saveResult.addedCount > 0) {
+        workingLead = saveResult.updatedLead;
+        totalAdded += saveResult.addedCount;
+        if (result.usedWebGL2) {
+          upscaledCount += saveResult.addedCount;
+          lastOutputSize = { width: result.outputWidth, height: result.outputHeight };
+        }
+      }
+      if (saveResult.errors.length > 0) {
+        errors.push(...saveResult.errors);
+      }
+    } catch (err) {
+      console.error('Failed to upscale and save evidence image:', err);
+      errors.push(`Could not upscale "${file.name}".`);
+    }
+  }
+
+  return {
+    updatedLead: workingLead,
+    addedCount: totalAdded,
+    upscaledCount,
+    errors,
+    warnings,
+    lastOutputSize,
+  };
 }
 
 export async function replaceEvidenceImageOnLead(
