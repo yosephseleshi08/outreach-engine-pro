@@ -52,14 +52,22 @@ function readEnvString(
   return '';
 }
 
+const COMMAND_CENTER_ALLOWED_ORIGINS = [
+  'https://ridge-command-center.ridgewebstudio.com',
+];
+
 function getCorsHeaders(request: Request, env: CfEnv): Record<string, string> {
   const origin = request.headers.get('origin');
   if (!origin) return {};
 
-  const allowedList = readEnvString(env, 'ALLOWED_ORIGINS')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const normalizedOrigin = origin.replace(/\/+$/, '');
+  const allowedList = new Set([
+    ...COMMAND_CENTER_ALLOWED_ORIGINS,
+    ...readEnvString(env, 'ALLOWED_ORIGINS')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
+  ]);
 
   let isSameHost = false;
   try {
@@ -70,12 +78,13 @@ function getCorsHeaders(request: Request, env: CfEnv): Record<string, string> {
     isSameHost = false;
   }
 
-  if (isSameHost || allowedList.includes(origin)) {
+  if (isSameHost || allowedList.has(normalizedOrigin)) {
     return {
       'Access-Control-Allow-Origin': origin,
       Vary: 'Origin',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+      'Access-Control-Max-Age': '86400',
     };
   }
 

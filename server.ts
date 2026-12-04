@@ -318,19 +318,28 @@ function verifyCrmBearerToken(authHeader: string | undefined): {
   return { ok: true, status: 200 };
 }
 
+const COMMAND_CENTER_ALLOWED_ORIGINS = [
+  'https://ridge-command-center.ridgewebstudio.com',
+];
+
 function applyAllowlistedCors(
   req: Request,
   res: Response,
-  allowedMethods = 'POST, OPTIONS'
+  allowedMethods = 'POST, OPTIONS',
+  extraAllowedOrigins: string[] = []
 ): void {
   const origin = req.get('origin');
   if (!origin) return;
 
+  const normalizedOrigin = origin.replace(/\/+$/, '');
   const forwardedHost = (req.get('x-forwarded-host') || req.get('host') || '').split(',')[0].trim();
-  const allowedList = (process.env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((s) => s.trim())
-    .filter(Boolean);
+  const allowedList = new Set([
+    ...extraAllowedOrigins.map((s) => s.trim().replace(/\/+$/, '')).filter(Boolean),
+    ...(process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim().replace(/\/+$/, ''))
+      .filter(Boolean),
+  ]);
 
   let isSameHost = false;
   try {
@@ -340,11 +349,12 @@ function applyAllowlistedCors(
     isSameHost = false;
   }
 
-  if (isSameHost || allowedList.includes(origin)) {
+  if (isSameHost || allowedList.has(normalizedOrigin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Methods', allowedMethods);
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Max-Age', '86400');
   }
 }
 
@@ -731,12 +741,12 @@ app.delete('/api/leads/:leadId/evidence/:imageId', (req: Request, res: Response)
 
 // 0.75. Command Center Workspace State Sync
 app.options('/api/command-center/data', (req: Request, res: Response) => {
-  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS');
+  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS', COMMAND_CENTER_ALLOWED_ORIGINS);
   return res.status(204).end();
 });
 
 app.get('/api/command-center/data', (req: Request, res: Response) => {
-  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS');
+  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS', COMMAND_CENTER_ALLOWED_ORIGINS);
   const auth = verifyCrmBearerToken(req.get('authorization'));
   if (!auth.ok) {
     return res.status(auth.status).json({ success: false, error: auth.error });
@@ -759,7 +769,7 @@ app.get('/api/command-center/data', (req: Request, res: Response) => {
 });
 
 app.post('/api/command-center/data', (req: Request, res: Response) => {
-  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS');
+  applyAllowlistedCors(req, res, 'GET, POST, OPTIONS', COMMAND_CENTER_ALLOWED_ORIGINS);
   const auth = verifyCrmBearerToken(req.get('authorization'));
   if (!auth.ok) {
     return res.status(auth.status).json({ success: false, error: auth.error });
