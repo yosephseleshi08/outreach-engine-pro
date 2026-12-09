@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Send,
   Flame,
@@ -48,6 +48,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
 }) => {
   const [quotaSettings, setQuotaSettings] = useState(() => getQuotaSettings());
   const [, setLedgerTick] = useState(0);
+  const [ledgerVersion, setLedgerVersion] = useState(0);
 
   useEffect(() => {
     const handleQuotaChanged = () => {
@@ -55,6 +56,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     };
     const handleLedgerChanged = () => {
       setLedgerTick((t) => t + 1);
+      setLedgerVersion((v) => v + 1);
     };
     window.addEventListener('crm_quota_settings_changed', handleQuotaChanged);
     window.addEventListener('ridge_dispatch_log_changed', handleLedgerChanged);
@@ -71,41 +73,74 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   }, []);
 
   const todayStr = getLocalTodayStr();
-  const effectiveCombinedLeads = combinedLeads ?? [...emailLeads, ...facebookLeads];
+  const effectiveCombinedLeads = useMemo(
+    () => combinedLeads ?? [...emailLeads, ...facebookLeads],
+    [combinedLeads, emailLeads, facebookLeads]
+  );
 
-  const allLeads = [
-    ...effectiveCombinedLeads.map((l) => ({ ...l, channelName: 'Combined Outreach' as const })),
-    ...instagramLeads.map((l) => ({ ...l, channelName: 'Instagram' as const })),
-  ];
+  const allLeads = useMemo(
+    () => [
+      ...effectiveCombinedLeads.map((l) => ({ ...l, channelName: 'Combined Outreach' as const })),
+      ...instagramLeads.map((l) => ({ ...l, channelName: 'Instagram' as const })),
+    ],
+    [effectiveCombinedLeads, instagramLeads]
+  );
 
-  const historyRecords = loadDailyHistory(allLeads);
+  const historyRecords = useMemo(() => {
+    void ledgerVersion;
+    return loadDailyHistory(allLeads);
+  }, [allLeads, ledgerVersion]);
 
   // Auditable Model A Execution Score for Today
-  const todayScore = calculateDailyExecutionScore(todayStr, allLeads, quotaSettings);
-  const todayTierMeta = getExecutionTierMeta(todayScore.percentageOrNull, {
-    isSunday: todayScore.isRestDay,
-    isFrozen: todayScore.isFrozen,
-    isEmpty: todayScore.zeroState === 'empty',
-    isPreLaunch: todayScore.zeroState === 'pre_launch',
-    streakMinPercent: quotaSettings.streakMinPercent,
-  });
+  const todayScore = useMemo(() => {
+    void ledgerVersion;
+    return calculateDailyExecutionScore(todayStr, allLeads, quotaSettings);
+  }, [todayStr, allLeads, quotaSettings, ledgerVersion]);
+
+  const todayTierMeta = useMemo(
+    () =>
+      getExecutionTierMeta(todayScore.percentageOrNull, {
+        isSunday: todayScore.isRestDay,
+        isFrozen: todayScore.isFrozen,
+        isEmpty: todayScore.zeroState === 'empty',
+        isPreLaunch: todayScore.zeroState === 'pre_launch',
+        streakMinPercent: quotaSettings.streakMinPercent,
+      }),
+    [todayScore, quotaSettings.streakMinPercent]
+  );
 
   const igSentToday = todayScore.igActual;
   const combinedSentToday = todayScore.combinedActual;
   const effectiveDmsSentToday = todayScore.actual;
   const unifiedDailyQuotaTarget = todayScore.capacityTarget || quotaSettings.dailyCapacity;
   const dmProgressPercent = todayScore.percentage;
-  const supplyGapBadge = getSupplyGapBadgeMeta(todayScore.supplyGap);
-  const orphanedCadences = getOrphanedCadences(todayStr);
+  const supplyGapBadge = useMemo(
+    () => getSupplyGapBadgeMeta(todayScore.supplyGap),
+    [todayScore.supplyGap]
+  );
+  const orphanedCadences = useMemo(() => {
+    void ledgerVersion;
+    return getOrphanedCadences(todayStr);
+  }, [todayStr, ledgerVersion]);
 
   // Count FB restricted leads needing email routing
-  const fbRestrictedCount = effectiveCombinedLeads.filter((l) => l.fb_message_restricted && l.cadenceStatus !== 'cancelled').length;
+  const fbRestrictedCount = useMemo(
+    () =>
+      effectiveCombinedLeads.filter(
+        (l) => l.fb_message_restricted && l.cadenceStatus !== 'cancelled'
+      ).length,
+    [effectiveCombinedLeads]
+  );
 
   // Auditable Streak Calculation (Immutable ledger + >=50% default min, Rest/Frozen 100% Protected)
-  const streakStats = calculateStreaks(historyRecords, {
-    leads: allLeads,
-    todayDmsSent: effectiveDmsSentToday,
-  });
+  const streakStats = useMemo(() => {
+    void ledgerVersion;
+    return calculateStreaks(historyRecords, {
+      leads: allLeads,
+      todayDmsSent: effectiveDmsSentToday,
+    });
+  }, [historyRecords, allLeads, effectiveDmsSentToday, ledgerVersion]);
+
   const isTodaySunday = isDateStringSunday(todayStr);
 
   const handleExportAllChannels = () => {
@@ -127,33 +162,55 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     border: string;
     badgeClass: string;
     leads: ChannelLead[];
-  }[] = [
-    {
-      channel: 'combined',
-      label: 'Combined Outreach',
-      icon: <Layers className="w-4 h-4 text-indigo-400" />,
-      color: 'text-indigo-400',
-      border: 'border-indigo-500/30',
-      badgeClass: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20',
-      leads: effectiveCombinedLeads,
-    },
-    {
-      channel: 'instagram',
-      label: 'Instagram',
-      icon: <Instagram className="w-4 h-4 text-pink-400" />,
-      color: 'text-pink-400',
-      border: 'border-pink-500/30',
-      badgeClass: 'bg-pink-500/10 text-pink-300 border-pink-500/20',
-      leads: instagramLeads,
-    },
-  ];
+  }[] = useMemo(
+    () => [
+      {
+        channel: 'combined',
+        label: 'Combined Outreach',
+        icon: <Layers className="w-4 h-4 text-indigo-400" />,
+        color: 'text-indigo-400',
+        border: 'border-indigo-500/30',
+        badgeClass: 'bg-indigo-500/10 text-indigo-300 border-indigo-500/20',
+        leads: effectiveCombinedLeads,
+      },
+      {
+        channel: 'instagram',
+        label: 'Instagram',
+        icon: <Instagram className="w-4 h-4 text-pink-400" />,
+        color: 'text-pink-400',
+        border: 'border-pink-500/30',
+        badgeClass: 'bg-pink-500/10 text-pink-300 border-pink-500/20',
+        leads: instagramLeads,
+      },
+    ],
+    [effectiveCombinedLeads, instagramLeads]
+  );
 
   // Pipeline totals
-  const totalLeads = allLeads.length;
-  const totalPitches = allLeads.filter((l) => Boolean(l.initialDM || l.customPitch)).length;
-  const totalScheduled = allLeads.filter((l) => Boolean(l.scheduledDate)).length;
-  const totalDispatched = allLeads.filter((l) => Boolean(l.initialSentDate || l.dmSent)).length;
-  const totalMockups = allLeads.filter((l) => Boolean((l.evidenceImages && l.evidenceImages.length > 0) || l.hasMockup || l.mockupHtml)).length;
+  const { totalLeads, totalPitches, totalScheduled, totalDispatched, totalMockups } = useMemo(() => {
+    let pitches = 0;
+    let scheduled = 0;
+    let dispatched = 0;
+    let mockups = 0;
+
+    for (let i = 0; i < allLeads.length; i++) {
+      const l = allLeads[i];
+      if (l.initialDM || l.customPitch) pitches++;
+      if (l.scheduledDate) scheduled++;
+      if (l.initialSentDate || l.dmSent) dispatched++;
+      if ((l.evidenceImages && l.evidenceImages.length > 0) || l.hasMockup || l.mockupHtml) {
+        mockups++;
+      }
+    }
+
+    return {
+      totalLeads: allLeads.length,
+      totalPitches: pitches,
+      totalScheduled: scheduled,
+      totalDispatched: dispatched,
+      totalMockups: mockups,
+    };
+  }, [allLeads]);
 
   return (
     <div className="space-y-6">

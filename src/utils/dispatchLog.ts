@@ -72,25 +72,74 @@ export function getLocalTodayDateString(): string {
   return `${y}-${m}-${d}`;
 }
 
+let cachedDispatchEntries: DispatchLogEntry[] | null = null;
+let cachedDispatchByDate: Map<string, DispatchLogEntry[]> | null = null;
+let cachedEarliestDate: string | null | undefined = undefined;
+let dispatchListenersBound = false;
+
+function invalidateDispatchLogCache(): void {
+  cachedDispatchEntries = null;
+  cachedDispatchByDate = null;
+  cachedEarliestDate = undefined;
+}
+
+function ensureDispatchCacheListeners(): void {
+  if (dispatchListenersBound || typeof window === 'undefined') return;
+  dispatchListenersBound = true;
+  window.addEventListener('storage', (e) => {
+    if (!e.key || e.key === DISPATCH_LOG_STORAGE_KEY) {
+      invalidateDispatchLogCache();
+    }
+  });
+}
+
+function readDispatchLogCached(): DispatchLogEntry[] {
+  ensureDispatchCacheListeners();
+  if (cachedDispatchEntries !== null) {
+    return cachedDispatchEntries;
+  }
+  try {
+    if (typeof localStorage === 'undefined') return [];
+    const raw = localStorage.getItem(DISPATCH_LOG_STORAGE_KEY);
+    if (!raw) {
+      cachedDispatchEntries = [];
+      return cachedDispatchEntries;
+    }
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      cachedDispatchEntries = [];
+      return cachedDispatchEntries;
+    }
+    cachedDispatchEntries = parsed.filter(
+      (item): item is DispatchLogEntry =>
+        Boolean(item && typeof item === 'object' && item.leadId && item.step && item.localDate)
+    );
+    return cachedDispatchEntries;
+  } catch (err) {
+    console.error('Failed to load ridge_dispatch_log:', err);
+    return [];
+  }
+}
+
+function getDispatchDateIndex(): Map<string, DispatchLogEntry[]> {
+  if (cachedDispatchByDate) return cachedDispatchByDate;
+  const entries = readDispatchLogCached();
+  const byDate = new Map<string, DispatchLogEntry[]>();
+  for (const e of entries) {
+    const arr = byDate.get(e.localDate);
+    if (arr) arr.push(e);
+    else byDate.set(e.localDate, [e]);
+  }
+  cachedDispatchByDate = byDate;
+  return byDate;
+}
+
 /**
  * Loads all immutable dispatch log entries from localStorage.
  * APPEND-ONLY STORE: This module intentionally exposes ZERO delete/prune/clear functions.
  */
 export function loadDispatchLog(): DispatchLogEntry[] {
-  try {
-    if (typeof localStorage === 'undefined') return [];
-    const raw = localStorage.getItem(DISPATCH_LOG_STORAGE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is DispatchLogEntry =>
-        Boolean(item && typeof item === 'object' && item.leadId && item.step && item.localDate)
-    );
-  } catch (err) {
-    console.error('Failed to load ridge_dispatch_log:', err);
-    return [];
-  }
+  return [...readDispatchLogCached()];
 }
 
 function saveDispatchLogInternal(entries: DispatchLogEntry[]): void {
@@ -98,6 +147,7 @@ function saveDispatchLogInternal(entries: DispatchLogEntry[]): void {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(DISPATCH_LOG_STORAGE_KEY, JSON.stringify(entries));
     }
+    invalidateDispatchLogCache();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('ridge_dispatch_log_changed', { detail: { count: entries.length } }));
     }
@@ -341,7 +391,7 @@ export function backfillDispatchLogFromLeads(leads: ChannelLead[]): {
 
 export function getDispatchEntriesForDate(dateStr: string): DispatchLogEntry[] {
   const norm = toLocalDateString(dateStr) || dateStr;
-  return loadDispatchLog().filter((e) => e.localDate === norm);
+  return getDispatchDateIndex().get(norm) ?? [];
 }
 
 export function countDispatches(dateStr: string): number {
@@ -399,25 +449,36 @@ export function countDispatchesByChannel(dateStr: string): {
 }
 
 export function getLifetimeDispatchCount(step?: DispatchStep): number {
-  const all = loadDispatchLog();
+  const all = readDispatchLogCached();
   if (!step) return all.length;
-  return all.filter((e) => e.step === step).length;
+  let count = 0;
+  for (const e of all) {
+    if (e.step === step) count++;
+  }
+  return count;
 }
 
 export function getEarliestDispatchLogDate(): string | null {
-  const all = loadDispatchLog();
-  if (all.length === 0) return null;
+  if (cachedEarliestDate !== undefined) {
+    return cachedEarliestDate;
+  }
+  const all = readDispatchLogCached();
+  if (all.length === 0) {
+    cachedEarliestDate = null;
+    return null;
+  }
   let earliest = all[0].localDate;
   for (const e of all) {
     if (e.localDate && e.localDate < earliest) {
       earliest = e.localDate;
     }
   }
-  return earliest || null;
+  cachedEarliestDate = earliest || null;
+  return cachedEarliestDate;
 }
 
 export function findLeadDispatchHistoryByName(rawName: string): DispatchLogEntry[] {
   const target = canonicalizeLeadName(rawName);
   if (!target) return [];
-  return loadDispatchLog().filter((e) => canonicalizeLeadName(e.leadName) === target);
+  return readDispatchLogCached().filter((e) => canonicalizeLeadName(e.leadName) === target);
 }

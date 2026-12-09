@@ -9,6 +9,7 @@ import {
   saveMockupImage,
   getMockupImage,
 } from './indexedDbVault';
+import { invalidateHostileSuppressionCache } from './salesPipeline';
 
 const STORAGE_PREFIX = 'outreach_channel_leads_';
 const PITCH_BACKUP_PREFIX = 'outreach_pitch_backup_';
@@ -271,6 +272,7 @@ function writeChannelLeadsToLocalStorage(
 
   try {
     localStorage.setItem(storageKey, JSON.stringify(level1));
+    invalidateHostileSuppressionCache();
     return { ok: true };
   } catch {
     try {
@@ -583,6 +585,7 @@ export function saveChannelLeads(channel: MultiChannelType, leads: ChannelLead[]
     const activeOnly = leads
       .filter((l) => !l.isArchived)
       .map((l) => normalizeLeadDatesOnLoad(l));
+    invalidateHostileSuppressionCache();
 
     // 1. Always mirror full leads (including rawDetails, prompts, images) into IndexedDB first
     void saveChannelLeadsToIdb(channel, activeOnly);

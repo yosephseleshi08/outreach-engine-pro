@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback } from 'react';
 import { Header } from './components/Header';
 import { ChannelWorkspace } from './components/channel/ChannelWorkspace';
 import { TodaysSchedulePage } from './components/TodaysSchedulePage';
@@ -155,25 +155,42 @@ export default function App() {
     };
   }, []);
 
-  const handleToggleFreeze = () => {
+  const handleToggleFreeze = useCallback(() => {
     const updated = togglePipelineFreeze();
     setIsFrozen(updated.isFrozen);
     runDiagnosticDataRepair(true);
-  };
+  }, []);
 
-  const handleUpdateCombinedLeads = (updated: ChannelLead[]) => {
+  const handleUpdateCombinedLeads = useCallback((updated: ChannelLead[]) => {
     setCombinedLeads(updated);
     isInternalSaveRef.current = true;
     saveChannelLeads('combined', updated);
     isInternalSaveRef.current = false;
-  };
+  }, []);
 
-  const handleUpdateInstagramLeads = (updated: ChannelLead[]) => {
+  const handleUpdateInstagramLeads = useCallback((updated: ChannelLead[]) => {
     setInstagramLeads(updated);
     isInternalSaveRef.current = true;
     saveChannelLeads('instagram', updated);
     isInternalSaveRef.current = false;
-  };
+  }, []);
+
+  const handleNavigateToChannel = useCallback((channel: MultiChannelType) => {
+    if (channel === 'email' || channel === 'facebook') {
+      setActiveNavTab('combined');
+    } else {
+      setActiveNavTab(channel as GlobalNavTab);
+    }
+  }, []);
+
+  const handleNavigateToBackstage = useCallback(() => {
+    setActiveNavTab('backstage');
+  }, []);
+
+  const allLeadsMap = useMemo(
+    () => ({ combined: combinedLeads, instagram: instagramLeads }),
+    [combinedLeads, instagramLeads]
+  );
 
   const todayStr = getLocalTodayStr();
 
@@ -254,9 +271,9 @@ export default function App() {
               channel="combined"
               leads={combinedLeads}
               onUpdateLeads={handleUpdateCombinedLeads}
-              onNavigateToChannel={(channel) => setActiveNavTab(channel as GlobalNavTab)}
-              onNavigateToBackstage={() => setActiveNavTab('backstage')}
-              allLeads={{ combined: combinedLeads, instagram: instagramLeads }}
+              onNavigateToChannel={handleNavigateToChannel}
+              onNavigateToBackstage={handleNavigateToBackstage}
+              allLeads={allLeadsMap}
               onUpdateInstagramLeads={handleUpdateInstagramLeads}
             />
           )}
@@ -266,9 +283,9 @@ export default function App() {
               channel="instagram"
               leads={instagramLeads}
               onUpdateLeads={handleUpdateInstagramLeads}
-              onNavigateToChannel={(channel) => setActiveNavTab(channel as GlobalNavTab)}
-              onNavigateToBackstage={() => setActiveNavTab('backstage')}
-              allLeads={{ combined: combinedLeads, instagram: instagramLeads }}
+              onNavigateToChannel={handleNavigateToChannel}
+              onNavigateToBackstage={handleNavigateToBackstage}
+              allLeads={allLeadsMap}
               onUpdateInstagramLeads={handleUpdateInstagramLeads}
             />
           )}
@@ -286,14 +303,8 @@ export default function App() {
                 handleUpdateCombinedLeads(cLeads);
                 handleUpdateInstagramLeads(igLeads);
               }}
-              onNavigateToChannel={(channel) => {
-                if (channel === 'email' || channel === 'facebook') {
-                  setActiveNavTab('combined');
-                } else {
-                  setActiveNavTab(channel as GlobalNavTab);
-                }
-              }}
-              channelLeads={{ combined: combinedLeads, instagram: instagramLeads }}
+              onNavigateToChannel={handleNavigateToChannel}
+              channelLeads={allLeadsMap}
             />
           )}
 
@@ -303,14 +314,8 @@ export default function App() {
               instagramLeads={instagramLeads}
               onUpdateCombinedLeads={handleUpdateCombinedLeads}
               onUpdateInstagramLeads={handleUpdateInstagramLeads}
-              onNavigateToChannel={(channel: MultiChannelType) => {
-                if (channel === 'email' || channel === 'facebook') {
-                  setActiveNavTab('combined');
-                } else {
-                  setActiveNavTab(channel as GlobalNavTab);
-                }
-              }}
-              onNavigateToBackstage={() => setActiveNavTab('backstage')}
+              onNavigateToChannel={handleNavigateToChannel}
+              onNavigateToBackstage={handleNavigateToBackstage}
               isFrozen={isFrozen}
               onToggleFreeze={handleToggleFreeze}
             />
@@ -329,15 +334,9 @@ export default function App() {
             <ExecutiveDashboard
               combinedLeads={combinedLeads}
               instagramLeads={instagramLeads}
-              onNavigateToChannel={(channel: MultiChannelType) => {
-                if (channel === 'email' || channel === 'facebook') {
-                  setActiveNavTab('combined');
-                } else {
-                  setActiveNavTab(channel as GlobalNavTab);
-                }
-              }}
+              onNavigateToChannel={handleNavigateToChannel}
               onNavigateToToday={() => setActiveNavTab('today')}
-              onNavigateToBackstage={() => setActiveNavTab('backstage')}
+              onNavigateToBackstage={handleNavigateToBackstage}
               isFrozen={isFrozen}
               onToggleFreeze={handleToggleFreeze}
             />

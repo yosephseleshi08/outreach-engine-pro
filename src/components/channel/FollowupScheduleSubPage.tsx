@@ -37,7 +37,6 @@ import {
   isLeadSuppressedAcrossChannels,
   normalizeLegacyLeadStatus,
   propagateHostileAcrossStores,
-  validateD0SpecificFact,
   validateD8ProofFreshness,
 } from '../../utils/salesPipeline';
 import {
@@ -278,33 +277,6 @@ export function FollowupScheduleSubPage({
     );
   };
 
-  // Leads dismissed for today only (safely kept in database & Leads tab)
-  const dismissedTodayLeads = cadencePool.filter((l) => isLeadDismissedToday(l));
-
-  // 1. Sub-tab: DUE TODAY (Initial due today/overdue OR Day 4 due OR Day 8 due OR Day 14 due), sorted by wave priority D14->D8->D4->D0
-  const dueTodayLeads = sortLeadsByWavePriority(
-    cadencePool.filter((l) => {
-      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
-      if (isLeadDismissedToday(l)) return false;
-
-      const resolved = resolveLeadCadenceStep(l, todayStr);
-
-      // Initial outreach due today or overdue, or warmed today (awaiting midnight unlock)
-      if (resolved.stageNumber === 0 && !l.isArchived) {
-        if (l.scheduledDate && (isDateToday(l.scheduledDate) || isDateOverdue(l.scheduledDate))) {
-          return true;
-        }
-        if (!isEmailOnlyLead(l) && isLeadWarmedToday(l, todayStr)) {
-          return true;
-        }
-        return false;
-      }
-
-      // Follow-ups due today or overdue (Day 4, Day 8, Day 14 — handles skipped days automatically)
-      return resolved.isFollowupDue;
-    })
-  );
-
   const getTargetFollowupDate = (lead: ChannelLead, step: 1 | 2 | 3, effectiveInitial?: string | null) => {
     const explicit =
       step === 1
@@ -318,110 +290,175 @@ export function FollowupScheduleSubPage({
     return addDays(base, offset);
   };
 
+  const resolvedStepMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveLeadCadenceStep>>();
+    for (let i = 0; i < cadencePool.length; i++) {
+      const lead = cadencePool[i];
+      map.set(lead.id, resolveLeadCadenceStep(lead, todayStr));
+    }
+    return map;
+  }, [cadencePool, todayStr]);
+
+  // Leads dismissed for today only (safely kept in database & Leads tab)
+  const dismissedTodayLeads = useMemo(
+    () => cadencePool.filter((l) => isLeadDismissedToday(l)),
+    [cadencePool]
+  );
+
+  // 1. Sub-tab: DUE TODAY (Initial due today/overdue OR Day 4 due OR Day 8 due OR Day 14 due), sorted by wave priority D14->D8->D4->D0
+  const dueTodayLeads = useMemo(
+    () =>
+      sortLeadsByWavePriority(
+        cadencePool.filter((l) => {
+          if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
+          if (isLeadDismissedToday(l)) return false;
+
+          const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
+
+          // Initial outreach due today or overdue, or warmed today (awaiting midnight unlock)
+          if (resolved.stageNumber === 0 && !l.isArchived) {
+            if (l.scheduledDate && (isDateToday(l.scheduledDate) || isDateOverdue(l.scheduledDate))) {
+              return true;
+            }
+            if (!isEmailOnlyLead(l) && isLeadWarmedToday(l, todayStr)) {
+              return true;
+            }
+            return false;
+          }
+
+          // Follow-ups due today or overdue (Day 4, Day 8, Day 14 — handles skipped days automatically)
+          return resolved.isFollowupDue;
+        })
+      ),
+    [cadencePool, resolvedStepMap, todayStr]
+  );
+
   // 2. Sub-tab: DAY 4 (Kitchen Ticket PDF)
-  const day4ActionableLeads = cadencePool.filter((l) => isDay4FollowupDue(l, todayStr));
-  const day4LockedLeads = cadencePool.filter((l) => {
-    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
-    const resolved = resolveLeadCadenceStep(l, todayStr);
-    if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
-    if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
-    const fuCount = l.followupCount ?? 0;
-    if (fuCount !== 0) return false;
-    const targetDate = getTargetFollowupDate(l, 1, resolved.effectiveInitialSentDate);
-    return targetDate > todayStr;
-  });
-  const nextDay4Countdown = day4LockedLeads.length > 0
-    ? Math.min(...day4LockedLeads.map((l) => {
-        const resolved = resolveLeadCadenceStep(l, todayStr);
-        const targetDate = getTargetFollowupDate(l, 1, resolved.effectiveInitialSentDate);
-        const diff = getDayDifference(targetDate, todayStr);
-        return diff > 0 ? diff : 1;
-      }))
-    : 4;
+  const { day4ActionableLeads, day4LockedLeads, nextDay4Countdown } = useMemo(() => {
+    const actionable = cadencePool.filter((l) => isDay4FollowupDue(l, todayStr));
+    const locked = cadencePool.filter((l) => {
+      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
+      const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
+      if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
+      if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
+      const fuCount = l.followupCount ?? 0;
+      if (fuCount !== 0) return false;
+      const targetDate = getTargetFollowupDate(l, 1, resolved.effectiveInitialSentDate);
+      return targetDate > todayStr;
+    });
+    const countdown =
+      locked.length > 0
+        ? Math.min(
+            ...locked.map((l) => {
+              const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
+              const targetDate = getTargetFollowupDate(l, 1, resolved.effectiveInitialSentDate);
+              const diff = getDayDifference(targetDate, todayStr);
+              return diff > 0 ? diff : 1;
+            })
+          )
+        : 4;
+    return { day4ActionableLeads: actionable, day4LockedLeads: locked, nextDay4Countdown: countdown };
+  }, [cadencePool, resolvedStepMap, todayStr]);
 
   // 3. Sub-tab: DAY 8 (Takeout Surge)
-  const day8ActionableLeads = cadencePool.filter((l) => isDay8FollowupDue(l, todayStr));
-  const day8LockedLeads = cadencePool.filter((l) => {
-    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
-    const resolved = resolveLeadCadenceStep(l, todayStr);
-    if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
-    if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
-    const fuCount = l.followupCount ?? 0;
-    const targetD4 = getTargetFollowupDate(l, 1, resolved.effectiveInitialSentDate);
-    const targetD8 = getTargetFollowupDate(l, 2, resolved.effectiveInitialSentDate);
-    if (fuCount === 1) return targetD8 > todayStr;
-    if (fuCount === 0) return todayStr > targetD4 && todayStr < targetD8;
-    return false;
-  });
-  const nextDay8Countdown = day8LockedLeads.length > 0
-    ? Math.min(...day8LockedLeads.map((l) => {
-        const resolved = resolveLeadCadenceStep(l, todayStr);
-        const targetDate = getTargetFollowupDate(l, 2, resolved.effectiveInitialSentDate);
-        const diff = getDayDifference(targetDate, todayStr);
-        return diff > 0 ? diff : 1;
-      }))
-    : 8;
+  const { day8ActionableLeads, day8LockedLeads, nextDay8Countdown } = useMemo(() => {
+    const actionable = cadencePool.filter((l) => isDay8FollowupDue(l, todayStr));
+    const locked = cadencePool.filter((l) => {
+      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
+      const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
+      if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
+      if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
+      const fuCount = l.followupCount ?? 0;
+      const targetD4 = getTargetFollowupDate(l, 1, resolved.effectiveInitialSentDate);
+      const targetD8 = getTargetFollowupDate(l, 2, resolved.effectiveInitialSentDate);
+      if (fuCount === 1) return targetD8 > todayStr;
+      if (fuCount === 0) return todayStr > targetD4 && todayStr < targetD8;
+      return false;
+    });
+    const countdown =
+      locked.length > 0
+        ? Math.min(
+            ...locked.map((l) => {
+              const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
+              const targetDate = getTargetFollowupDate(l, 2, resolved.effectiveInitialSentDate);
+              const diff = getDayDifference(targetDate, todayStr);
+              return diff > 0 ? diff : 1;
+            })
+          )
+        : 8;
+    return { day8ActionableLeads: actionable, day8LockedLeads: locked, nextDay8Countdown: countdown };
+  }, [cadencePool, resolvedStepMap, todayStr]);
 
   // 4. Sub-tab: DAY 14 (Final Nudge / Breakup)
-  const day14ActionableLeads = cadencePool.filter((l) => isDay14FollowupDue(l, todayStr));
-  const day14LockedLeads = cadencePool.filter((l) => {
-    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
-    const resolved = resolveLeadCadenceStep(l, todayStr);
-    if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
-    if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
-    const fuCount = l.followupCount ?? 0;
-    const targetD8 = getTargetFollowupDate(l, 2, resolved.effectiveInitialSentDate);
-    const targetD14 = getTargetFollowupDate(l, 3, resolved.effectiveInitialSentDate);
-    if (fuCount === 2) return targetD14 > todayStr;
-    if (fuCount <= 1) return todayStr > targetD8 && todayStr < targetD14;
-    return false;
-  });
-  const nextDay14Countdown = day14LockedLeads.length > 0
-    ? Math.min(...day14LockedLeads.map((l) => {
-        const resolved = resolveLeadCadenceStep(l, todayStr);
-        const targetDate = getTargetFollowupDate(l, 3, resolved.effectiveInitialSentDate);
-        const diff = getDayDifference(targetDate, todayStr);
-        return diff > 0 ? diff : 1;
-      }))
-    : 14;
+  const { day14ActionableLeads, day14LockedLeads, nextDay14Countdown } = useMemo(() => {
+    const actionable = cadencePool.filter((l) => isDay14FollowupDue(l, todayStr));
+    const locked = cadencePool.filter((l) => {
+      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
+      const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
+      if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
+      if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
+      const fuCount = l.followupCount ?? 0;
+      const targetD8 = getTargetFollowupDate(l, 2, resolved.effectiveInitialSentDate);
+      const targetD14 = getTargetFollowupDate(l, 3, resolved.effectiveInitialSentDate);
+      if (fuCount === 2) return targetD14 > todayStr;
+      if (fuCount <= 1) return todayStr > targetD8 && todayStr < targetD14;
+      return false;
+    });
+    const countdown =
+      locked.length > 0
+        ? Math.min(
+            ...locked.map((l) => {
+              const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
+              const targetDate = getTargetFollowupDate(l, 3, resolved.effectiveInitialSentDate);
+              const diff = getDayDifference(targetDate, todayStr);
+              return diff > 0 ? diff : 1;
+            })
+          )
+        : 14;
+    return { day14ActionableLeads: actionable, day14LockedLeads: locked, nextDay14Countdown: countdown };
+  }, [cadencePool, resolvedStepMap, todayStr]);
 
   // 5. Sub-tab: COMPLETED / ARCHIVED
-  const completedLeads = leads.filter((l) => {
-    return isLeadOutOfAutomatedSequence(l);
-  });
+  const completedLeads = useMemo(
+    () => leads.filter((l) => isLeadOutOfAutomatedSequence(l)),
+    [leads]
+  );
 
-  const subTabs: { id: FollowupCadenceTab; label: string; count: number; icon: React.ReactNode }[] = [
-    {
-      id: 'due_today',
-      label: 'Due Today',
-      count: dueTodayLeads.length,
-      icon: <CalendarDays className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'day4',
-      label: 'Day 4 (Value Check-In)',
-      count: day4ActionableLeads.length,
-      icon: <FileText className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'day8',
-      label: 'Day 8 (Takeout Surge)',
-      count: day8ActionableLeads.length,
-      icon: <TrendingUp className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'day14',
-      label: 'Day 14 (Breakup Loom)',
-      count: day14ActionableLeads.length,
-      icon: <Flame className="w-3.5 h-3.5" />,
-    },
-    {
-      id: 'completed',
-      label: 'Completed / Archived',
-      count: completedLeads.length,
-      icon: <Archive className="w-3.5 h-3.5" />,
-    },
-  ];
+  const subTabs: { id: FollowupCadenceTab; label: string; count: number; icon: React.ReactNode }[] = useMemo(
+    () => [
+      {
+        id: 'due_today',
+        label: 'Due Today',
+        count: dueTodayLeads.length,
+        icon: <CalendarDays className="w-3.5 h-3.5" />,
+      },
+      {
+        id: 'day4',
+        label: 'Day 4 (Value Check-In)',
+        count: day4ActionableLeads.length,
+        icon: <FileText className="w-3.5 h-3.5" />,
+      },
+      {
+        id: 'day8',
+        label: 'Day 8 (Takeout Surge)',
+        count: day8ActionableLeads.length,
+        icon: <TrendingUp className="w-3.5 h-3.5" />,
+      },
+      {
+        id: 'day14',
+        label: 'Day 14 (Breakup Loom)',
+        count: day14ActionableLeads.length,
+        icon: <Flame className="w-3.5 h-3.5" />,
+      },
+      {
+        id: 'completed',
+        label: 'Completed / Archived',
+        count: completedLeads.length,
+        icon: <Archive className="w-3.5 h-3.5" />,
+      },
+    ],
+    [dueTodayLeads.length, day4ActionableLeads.length, day8ActionableLeads.length, day14ActionableLeads.length, completedLeads.length]
+  );
 
   return (
     <div className="space-y-6">
@@ -531,7 +568,7 @@ export function FollowupScheduleSubPage({
             </div>
           ) : (
             dueTodayLeads.map((lead) => {
-              const resolved = resolveLeadCadenceStep(lead, todayStr);
+              const resolved = resolvedStepMap.get(lead.id) ?? resolveLeadCadenceStep(lead, todayStr);
               if (resolved.stageNumber === null) return null;
               const stageNumber: 0 | 4 | 8 | 14 = resolved.stageNumber;
               const isInitial = stageNumber === 0;
@@ -554,11 +591,8 @@ export function FollowupScheduleSubPage({
               const isToday = targetDate === todayStr;
 
               const copyText = getMessageForCadenceStage(lead, stageNumber);
-              const d0FactCheck = isInitial ? validateD0SpecificFact(lead.D0_Specific_Fact) : null;
               const d8ProofCheck = isDay8 ? validateD8ProofFreshness(lead, todayStr) : null;
-              const isGuardBlocked = Boolean(
-                (d0FactCheck && !d0FactCheck.allowed) || (d8ProofCheck && !d8ProofCheck.allowed)
-              );
+              const isGuardBlocked = Boolean(d8ProofCheck && !d8ProofCheck.allowed);
               const effectiveDispatchLocked = isDispatchLocked || isGuardBlocked;
 
               return (
@@ -719,42 +753,6 @@ export function FollowupScheduleSubPage({
                     </div>
                   )}
 
-                  {/* D0 Specific Fact Guard (Stage 0) */}
-                  {isInitial && (
-                    <div
-                      className={`rounded-xl border p-3 space-y-2 ${
-                        d0FactCheck?.allowed
-                          ? 'border-emerald-500/25 bg-emerald-950/15'
-                          : 'border-rose-500/40 bg-rose-950/20'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="font-mono font-bold text-slate-200">
-                          D0 Specific Fact Guard
-                        </span>
-                        <span
-                          className={`text-[11px] font-medium ${
-                            d0FactCheck?.allowed ? 'text-emerald-300' : 'text-rose-300'
-                          }`}
-                        >
-                          {d0FactCheck?.allowed ? 'Verified detail present' : d0FactCheck?.reason}
-                        </span>
-                      </div>
-                      <input
-                        type="text"
-                        value={lead.D0_Specific_Fact || ''}
-                        onChange={(e) =>
-                          handleUpdateLeadItem({
-                            ...lead,
-                            D0_Specific_Fact: e.target.value,
-                          })
-                        }
-                        placeholder="e.g. Linktree menu PDF in IG bio takes 3 taps on mobile"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                      />
-                    </div>
-                  )}
-
                   {/* D8 Stale Screenshot Guard (Stage 8) */}
                   {isDay8 && d8ProofCheck && (
                     <div
@@ -895,7 +893,7 @@ export function FollowupScheduleSubPage({
                         🚫 Mark Blocked
                       </button>
 
-                      {/* DISPATCH BUTTON: Disabled if warmup locked OR D0/D8 guard fails */}
+                      {/* DISPATCH BUTTON: Disabled if warmup locked OR D8 guard fails */}
                       <button
                         type="button"
                         disabled={effectiveDispatchLocked}
@@ -922,7 +920,7 @@ export function FollowupScheduleSubPage({
                               ? 'Initial DM is locked today. Unlocks automatically at midnight (00:00) to satisfy previous-day warm-up law'
                               : "Dispatch is locked until this lead is marked as 'warmed' before dispatch day"
                             : isGuardBlocked
-                            ? (d0FactCheck?.reason || d8ProofCheck?.reason)
+                            ? d8ProofCheck?.reason
                             : undefined
                         }
                       >
@@ -934,8 +932,6 @@ export function FollowupScheduleSubPage({
                                 ? isWarmedToday
                                   ? '🔒 Locked - Unlocks at Midnight'
                                   : '🔒 Dispatch Locked'
-                                : isInitial
-                                ? '🔒 Missing D0 Fact'
                                 : '🔒 Proof Guard Active'}
                             </span>
                           </>

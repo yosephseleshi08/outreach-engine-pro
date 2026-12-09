@@ -882,10 +882,10 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
             </div>
           </div>
 
-          {/* Row 3: Median Days Metrics + Missing D0 Fact Guard */}
+          {/* Row 3: Median Days Metrics + D8 Proof Guard Readiness */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Row 3 · Median Velocity (Days) &amp; Send Guard Readiness
+              Row 3 · Median Velocity (Days) &amp; Proof Guard Readiness
             </h3>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
               <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4 space-y-1">
@@ -929,12 +929,12 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
               </div>
 
               <div className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-4 space-y-1">
-                <span className="text-xs font-semibold text-amber-300">Missing D0 Fact</span>
+                <span className="text-xs font-semibold text-amber-300">D8 Stale Proof</span>
                 <div className="text-2xl font-bold text-white font-mono tabular-nums">
-                  {metrics.missingD0FactCount}
+                  {metrics.staleOrMissingProofD8Count}
                 </div>
                 <p className="text-[11px] text-amber-200/80 font-mono tabular-nums">
-                  Uncontacted D0 blocked · {metrics.staleOrMissingProofD8Count} D8 stale proof
+                  Contacted leads needing fresh ≤7d D8 proof
                 </p>
               </div>
             </div>

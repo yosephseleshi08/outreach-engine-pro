@@ -32,11 +32,13 @@ import {
   getTouchpointLabel,
 } from '../../utils/cadenceEngine';
 import {
+  getWarmupCooldownExpiresAt,
   getWarmupCooldownRemaining,
   startWarmupCooldown,
   getLeadWarmupPlatform,
   formatCooldownTime,
 } from '../../utils/antiSpamLock';
+import { CooldownTimer } from '../CooldownTimer';
 import { LeadAnalysisModal } from './LeadAnalysisModal';
 
 interface DmSubPageProps {
@@ -50,8 +52,16 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
   const [promptModalLeadId, setPromptModalLeadId] = useState<string | null>(null);
 
   // Randomized 2-3 Minute Platform-Independent Warm-Up Cooling Gaps
-  const [igWarmupCooldownMs, setIgWarmupCooldownMs] = useState<number>(() => getWarmupCooldownRemaining('instagram'));
-  const [fbWarmupCooldownMs, setFbWarmupCooldownMs] = useState<number>(() => getWarmupCooldownRemaining('facebook'));
+  const [igWarmupExpiresAt, setIgWarmupExpiresAt] = useState<number>(() =>
+    getWarmupCooldownExpiresAt('instagram')
+  );
+  const [fbWarmupExpiresAt, setFbWarmupExpiresAt] = useState<number>(() =>
+    getWarmupCooldownExpiresAt('facebook')
+  );
+  const nowSnapshot = Date.now();
+  const isIgWarmupCooling = igWarmupExpiresAt > nowSnapshot;
+  const isFbWarmupCooling = fbWarmupExpiresAt > nowSnapshot;
+
   const [coolingToast, setCoolingToast] = useState<{
     platform: 'Instagram' | 'Facebook';
     remainingTime: string;
@@ -64,25 +74,28 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
   }, [coolingToast]);
 
   useEffect(() => {
-    const updateTimers = () => {
-      setIgWarmupCooldownMs(getWarmupCooldownRemaining('instagram'));
-      setFbWarmupCooldownMs(getWarmupCooldownRemaining('facebook'));
+    const syncTimers = () => {
+      setIgWarmupExpiresAt(getWarmupCooldownExpiresAt('instagram'));
+      setFbWarmupExpiresAt(getWarmupCooldownExpiresAt('facebook'));
     };
 
-    const timer = setInterval(updateTimers, 1000);
-    const handleCooldownChange = () => updateTimers();
-    const handleVisibilityOrFocus = () => updateTimers();
+    const now = Date.now();
+    const futureExpiries = [igWarmupExpiresAt, fbWarmupExpiresAt].filter((ts) => ts > now);
+    const expiryTimer =
+      futureExpiries.length > 0
+        ? setTimeout(syncTimers, Math.max(50, Math.min(...futureExpiries) - now + 60))
+        : null;
 
-    window.addEventListener('outreach_warmup_cooldown_changed', handleCooldownChange);
-    window.addEventListener('focus', handleVisibilityOrFocus);
-    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('outreach_warmup_cooldown_changed', syncTimers);
+    window.addEventListener('focus', syncTimers);
+    document.addEventListener('visibilitychange', syncTimers);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener('outreach_warmup_cooldown_changed', handleCooldownChange);
-      window.removeEventListener('focus', handleVisibilityOrFocus);
-      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      if (expiryTimer) clearTimeout(expiryTimer);
+      window.removeEventListener('outreach_warmup_cooldown_changed', syncTimers);
+      window.removeEventListener('focus', syncTimers);
+      document.removeEventListener('visibilitychange', syncTimers);
     };
-  }, []);
+  }, [igWarmupExpiresAt, fbWarmupExpiresAt]);
 
   // 4-Step Cadence States (Manual Writing & Storage)
   const [initialDraft, setInitialDraft] = useState('');
@@ -189,7 +202,7 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
   const handleToggleWarmup = (lead: ChannelLead) => {
     const isCurrentlyWarmed = isLeadWarmed(lead);
     const platform = getLeadWarmupPlatform(lead);
-    const currentCooldown = platform === 'instagram' ? igWarmupCooldownMs : fbWarmupCooldownMs;
+    const currentCooldown = getWarmupCooldownRemaining(platform);
 
     // If attempting to warm up during active cooling:
     if (!isCurrentlyWarmed && currentCooldown > 0) {
@@ -217,10 +230,11 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
 
     if (nextVal) {
       const cooldownMs = startWarmupCooldown(platform);
+      const nextExp = Date.now() + cooldownMs;
       if (platform === 'instagram') {
-        setIgWarmupCooldownMs(cooldownMs);
+        setIgWarmupExpiresAt(nextExp);
       } else {
-        setFbWarmupCooldownMs(cooldownMs);
+        setFbWarmupExpiresAt(nextExp);
       }
     }
   };
@@ -330,19 +344,19 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
               <span>{lockedCount}</span>
             </div>
           )}
-          {(igWarmupCooldownMs > 0 || fbWarmupCooldownMs > 0) && (
+          {(isIgWarmupCooling || isFbWarmupCooling) && (
             <div
               className="bg-amber-500/15 border border-amber-500/30 px-3.5 py-2 rounded-xl flex items-center gap-2 text-amber-200 font-bold"
               title="Randomized 2-3 minute gap to protect account health."
             >
               <span>🔥</span>
-              <span>
-                {channel === 'instagram'
-                  ? formatCooldownTime(igWarmupCooldownMs)
-                  : fbWarmupCooldownMs > 0
-                  ? `FB ${formatCooldownTime(fbWarmupCooldownMs)}`
-                  : `IG ${formatCooldownTime(igWarmupCooldownMs)}`}
-              </span>
+              {channel === 'instagram' ? (
+                <CooldownTimer expiresAt={igWarmupExpiresAt} />
+              ) : isFbWarmupCooling ? (
+                <CooldownTimer expiresAt={fbWarmupExpiresAt} prefix="FB " />
+              ) : (
+                <CooldownTimer expiresAt={igWarmupExpiresAt} prefix="IG " />
+              )}
             </div>
           )}
         </div>
@@ -593,8 +607,8 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                       {/* THE PRIMARY GATE: Toggle Warm-Up Status */}
                       {(() => {
                         const leadPlat = getLeadWarmupPlatform(lead);
-                        const leadCooldown = leadPlat === 'instagram' ? igWarmupCooldownMs : fbWarmupCooldownMs;
-                        const isCooling = !isWarmed && leadCooldown > 0;
+                        const leadExpiresAt = leadPlat === 'instagram' ? igWarmupExpiresAt : fbWarmupExpiresAt;
+                        const isCooling = !isWarmed && leadExpiresAt > nowSnapshot;
 
                         if (isWarmed) {
                           return (
@@ -618,7 +632,7 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                               className="px-4 py-2 rounded-xl text-xs font-bold font-mono transition flex items-center gap-1.5 cursor-pointer shadow-lg active:scale-95 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40"
                               title="Randomized 2-3 minute gap to protect account health."
                             >
-                              <span>🔥 {formatCooldownTime(leadCooldown)}</span>
+                              <CooldownTimer expiresAt={leadExpiresAt} prefix="🔥 " />
                             </button>
                           );
                         }

@@ -35,13 +35,13 @@ import { SundayPrepView } from './SundayPrepView';
 import { TestLinkButton } from './TestLinkButton';
 import { EvidenceViewerModal } from './EvidenceViewerModal';
 import { ReplyLoggerModal } from './ReplyLoggerModal';
+import { CooldownTimer } from './CooldownTimer';
 import { getLeadEvidenceCount } from '../utils/evidenceStorage';
 import {
   applyMarkBlockedHostile,
   isLeadOutOfAutomatedSequence,
   isLeadSuppressedAcrossChannels,
   propagateHostileAcrossStores,
-  validateD0SpecificFact,
   validateD8ProofFreshness,
 } from '../utils/salesPipeline';
 import {
@@ -83,6 +83,7 @@ import {
   revertInitialSent,
   getCadenceMessageTemplates,
   resolveLeadCadenceStep,
+  ResolvedCadenceStep,
   getEffectiveInitialSentDate,
   getMessageForCadenceStage,
   isEmailOnlyLead,
@@ -92,9 +93,11 @@ import {
   setManualWarmupOverride,
 } from '../utils/cadenceEngine';
 import {
+  getChannelCooldownExpiresAt,
   getChannelCooldownRemaining,
   startChannelCooldown,
   formatCooldownTime,
+  getWarmupCooldownExpiresAt,
   getWarmupCooldownRemaining,
   startWarmupCooldown,
   getLeadWarmupPlatform,
@@ -203,13 +206,27 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     return () => clearTimeout(timer);
   }, [emailCopiedToast]);
 
-  // Anti-Spam 12-Minute Countdown Cooldown Timers (Direct Messages)
-  const [igCooldownMs, setIgCooldownMs] = useState<number>(() => getChannelCooldownRemaining('instagram'));
-  const [combinedCooldownMs, setCombinedCooldownMs] = useState<number>(() => getChannelCooldownRemaining('combined'));
+  // Anti-Spam 12-Minute Countdown Cooldown Expiry Timestamps (Direct Messages)
+  const [igCooldownExpiresAt, setIgCooldownExpiresAt] = useState<number>(() =>
+    getChannelCooldownExpiresAt('instagram')
+  );
+  const [combinedCooldownExpiresAt, setCombinedCooldownExpiresAt] = useState<number>(() =>
+    getChannelCooldownExpiresAt('combined')
+  );
 
-  // Randomized 2-3 Minute Platform-Independent Warm-Up Cooling Gaps
-  const [igWarmupCooldownMs, setIgWarmupCooldownMs] = useState<number>(() => getWarmupCooldownRemaining('instagram'));
-  const [fbWarmupCooldownMs, setFbWarmupCooldownMs] = useState<number>(() => getWarmupCooldownRemaining('facebook'));
+  // Randomized 2-3 Minute Platform-Independent Warm-Up Cooling Expiry Timestamps
+  const [igWarmupExpiresAt, setIgWarmupExpiresAt] = useState<number>(() =>
+    getWarmupCooldownExpiresAt('instagram')
+  );
+  const [fbWarmupExpiresAt, setFbWarmupExpiresAt] = useState<number>(() =>
+    getWarmupCooldownExpiresAt('facebook')
+  );
+
+  const nowSnapshot = Date.now();
+  const isIgCooldownActive = igCooldownExpiresAt > nowSnapshot;
+  const isCombinedCooldownActive = combinedCooldownExpiresAt > nowSnapshot;
+  const isIgWarmupCooling = igWarmupExpiresAt > nowSnapshot;
+  const isFbWarmupCooling = fbWarmupExpiresAt > nowSnapshot;
 
   // Testing Override & Execution Quota Settings State
   const [warmupOverrideActive, setWarmupOverrideActive] = useState<boolean>(() => isManualWarmupOverrideEnabled());
@@ -244,33 +261,40 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     };
   }, []);
 
-  // Ticking cooldown timer for both DM spacing and Warm-Up cooling gaps
+  // Event-driven & exact-expiry cooldown sync (zero 1s parent page polling)
   useEffect(() => {
-    const updateAllTimers = () => {
-      setIgCooldownMs(getChannelCooldownRemaining('instagram'));
-      setCombinedCooldownMs(getChannelCooldownRemaining('combined'));
-      setIgWarmupCooldownMs(getWarmupCooldownRemaining('instagram'));
-      setFbWarmupCooldownMs(getWarmupCooldownRemaining('facebook'));
+    const syncExpiries = () => {
+      setIgCooldownExpiresAt(getChannelCooldownExpiresAt('instagram'));
+      setCombinedCooldownExpiresAt(getChannelCooldownExpiresAt('combined'));
+      setIgWarmupExpiresAt(getWarmupCooldownExpiresAt('instagram'));
+      setFbWarmupExpiresAt(getWarmupCooldownExpiresAt('facebook'));
     };
 
-    const timer = setInterval(updateAllTimers, 1000);
+    const now = Date.now();
+    const futureExpiries = [
+      igCooldownExpiresAt,
+      combinedCooldownExpiresAt,
+      igWarmupExpiresAt,
+      fbWarmupExpiresAt,
+    ].filter((ts) => ts > now);
 
-    const handleCooldownChange = () => {
-      updateAllTimers();
-    };
+    const expiryTimer =
+      futureExpiries.length > 0
+        ? setTimeout(syncExpiries, Math.max(50, Math.min(...futureExpiries) - now + 60))
+        : null;
 
-    window.addEventListener('outreach_cooldown_changed', handleCooldownChange);
-    window.addEventListener('outreach_warmup_cooldown_changed', handleCooldownChange);
-    window.addEventListener('focus', handleCooldownChange);
-    document.addEventListener('visibilitychange', handleCooldownChange);
+    window.addEventListener('outreach_cooldown_changed', syncExpiries);
+    window.addEventListener('outreach_warmup_cooldown_changed', syncExpiries);
+    window.addEventListener('focus', syncExpiries);
+    document.addEventListener('visibilitychange', syncExpiries);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener('outreach_cooldown_changed', handleCooldownChange);
-      window.removeEventListener('outreach_warmup_cooldown_changed', handleCooldownChange);
-      window.removeEventListener('focus', handleCooldownChange);
-      document.removeEventListener('visibilitychange', handleCooldownChange);
+      if (expiryTimer) clearTimeout(expiryTimer);
+      window.removeEventListener('outreach_cooldown_changed', syncExpiries);
+      window.removeEventListener('outreach_warmup_cooldown_changed', syncExpiries);
+      window.removeEventListener('focus', syncExpiries);
+      document.removeEventListener('visibilitychange', syncExpiries);
     };
-  }, []);
+  }, [igCooldownExpiresAt, combinedCooldownExpiresAt, igWarmupExpiresAt, fbWarmupExpiresAt]);
 
   const isActualSunday = isTodaySunday();
   const [forceSundayPreview, setForceSundayPreview] = useState<boolean>(() => isActualSunday);
@@ -373,21 +397,39 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     [effectiveCombinedLeads, instagramLeads]
   );
 
-  // 1. Sent Today Counts
-  const sentTodayLeads = allLeads.filter((l) => isInitialSentToday(l, todayStr));
-  const initialSentTodayCount = sentTodayLeads.length;
+  // 1. Sent Today Counts (memoized single pass)
+  const {
+    sentTodayLeads,
+    initialSentTodayCount,
+    day4SentTodayLeads,
+    day8SentTodayLeads,
+    day14SentTodayLeads,
+    followupsSentTodayCount,
+    totalTasksCompletedToday,
+  } = useMemo(() => {
+    const sentToday: (ChannelLead & { channelLabel: string })[] = [];
+    const d4: (ChannelLead & { channelLabel: string })[] = [];
+    const d8: (ChannelLead & { channelLabel: string })[] = [];
+    const d14: (ChannelLead & { channelLabel: string })[] = [];
 
-  const day4SentTodayLeads = allLeads.filter(
-    (l) => normalizeToLocalDateStr(l.followup1SentDate) === todayStr
-  );
-  const day8SentTodayLeads = allLeads.filter(
-    (l) => normalizeToLocalDateStr(l.followup2SentDate) === todayStr
-  );
-  const day14SentTodayLeads = allLeads.filter(
-    (l) => normalizeToLocalDateStr(l.followup3SentDate) === todayStr
-  );
-  const followupsSentTodayCount = day4SentTodayLeads.length + day8SentTodayLeads.length + day14SentTodayLeads.length;
-  const totalTasksCompletedToday = initialSentTodayCount + followupsSentTodayCount;
+    for (const l of allLeads) {
+      if (isInitialSentToday(l, todayStr)) sentToday.push(l);
+      if (normalizeToLocalDateStr(l.followup1SentDate) === todayStr) d4.push(l);
+      if (normalizeToLocalDateStr(l.followup2SentDate) === todayStr) d8.push(l);
+      if (normalizeToLocalDateStr(l.followup3SentDate) === todayStr) d14.push(l);
+    }
+
+    const fuTotal = d4.length + d8.length + d14.length;
+    return {
+      sentTodayLeads: sentToday,
+      initialSentTodayCount: sentToday.length,
+      day4SentTodayLeads: d4,
+      day8SentTodayLeads: d8,
+      day14SentTodayLeads: d14,
+      followupsSentTodayCount: fuTotal,
+      totalTasksCompletedToday: sentToday.length + fuTotal,
+    };
+  }, [allLeads, todayStr]);
 
   // Automated Daily Rollover:
   // If an initial social lead is scheduled for today or earlier, but was NOT warmed up yesterday,
@@ -458,34 +500,53 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     }
   }, [todayStr]);
 
+  // Pre-compute cadence step per lead once per leads/day change
+  const resolvedStepByLeadKey = useMemo(() => {
+    const map = new Map<string, ResolvedCadenceStep>();
+    for (const l of allLeads) {
+      map.set(`${l.channel}::${l.id}`, resolveLeadCadenceStep(l, todayStr));
+    }
+    return map;
+  }, [allLeads, todayStr]);
+
   // 2. Initial Outreach Due Today
   // STRICT RULE: Social leads (IG / FB) MUST have been warmed up BEFORE today (yesterday or older).
   // Same-day warm-up or un-warmed leads cannot be dispatched today.
-  const newOutreachDueToday = sortLeadsByWavePriority(
-    allLeads.filter((l) => {
-      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
-        return false;
-      }
-      if (isLeadDismissedToday(l)) return false;
-      if (resolveLeadCadenceStep(l, todayStr).stageNumber !== 0) return false;
-      if (!l.scheduledDate) return false;
-      if (isEmailOnlyLead(l)) {
-        return isDateToday(l.scheduledDate) || isDateOverdue(l.scheduledDate);
-      }
-      if (!isDateToday(l.scheduledDate)) return false;
-      return isLeadWarmedBeforeToday(l, todayStr);
-    })
+  const newOutreachDueToday = useMemo(
+    () =>
+      sortLeadsByWavePriority(
+        allLeads.filter((l) => {
+          if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
+            return false;
+          }
+          if (isLeadDismissedToday(l)) return false;
+          const resolved = resolvedStepByLeadKey.get(`${l.channel}::${l.id}`) ?? resolveLeadCadenceStep(l, todayStr);
+          if (resolved.stageNumber !== 0) return false;
+          if (!l.scheduledDate) return false;
+          if (isEmailOnlyLead(l)) {
+            return isDateToday(l.scheduledDate) || isDateOverdue(l.scheduledDate);
+          }
+          if (!isDateToday(l.scheduledDate)) return false;
+          return isLeadWarmedBeforeToday(l, todayStr);
+        })
+      ),
+    [allLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive]
   );
 
   // 3. Follow-Ups Due Today (advances automatically past skipped days)
-  const followupsDueToday = sortLeadsByWavePriority(
-    allLeads.filter((l) => {
-      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
-        return false;
-      }
-      if (isLeadDismissedToday(l)) return false;
-      return resolveLeadCadenceStep(l, todayStr).isFollowupDue;
-    })
+  const followupsDueToday = useMemo(
+    () =>
+      sortLeadsByWavePriority(
+        allLeads.filter((l) => {
+          if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
+            return false;
+          }
+          if (isLeadDismissedToday(l)) return false;
+          const resolved = resolvedStepByLeadKey.get(`${l.channel}::${l.id}`) ?? resolveLeadCadenceStep(l, todayStr);
+          return resolved.isFollowupDue;
+        })
+      ),
+    [allLeads, resolvedStepByLeadKey, todayStr]
   );
 
   const newDueTodayCount = newOutreachDueToday.length;
@@ -497,15 +558,22 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     () => calculateDailyExecutionScore(todayStr, allLeads, quotaSettings),
     [todayStr, allLeads, quotaSettings, ledgerTick]
   );
-  const todayTierMeta = getExecutionTierMeta(todayAuditScore.percentageOrNull, {
-    isSunday: todayAuditScore.isRestDay,
-    isFrozen: todayAuditScore.isFrozen,
-    isPreLaunch: todayAuditScore.zeroState === 'pre_launch',
-    isEmpty: todayAuditScore.zeroState === 'empty',
-    streakThreshold: quotaSettings.streakThreshold,
-    streakMinPercent: quotaSettings.streakMinPercent,
-  });
-  const supplyGapMeta = getSupplyGapBadgeMeta(todayAuditScore.supplyGap);
+  const todayTierMeta = useMemo(
+    () =>
+      getExecutionTierMeta(todayAuditScore.percentageOrNull, {
+        isSunday: todayAuditScore.isRestDay,
+        isFrozen: todayAuditScore.isFrozen,
+        isPreLaunch: todayAuditScore.zeroState === 'pre_launch',
+        isEmpty: todayAuditScore.zeroState === 'empty',
+        streakThreshold: quotaSettings.streakThreshold,
+        streakMinPercent: quotaSettings.streakMinPercent,
+      }),
+    [todayAuditScore, quotaSettings.streakThreshold, quotaSettings.streakMinPercent]
+  );
+  const supplyGapMeta = useMemo(
+    () => getSupplyGapBadgeMeta(todayAuditScore.supplyGap),
+    [todayAuditScore.supplyGap]
+  );
   const orphanedCadences = useMemo(() => getOrphanedCadences(todayStr), [todayStr, ledgerTick]);
   const intakeThrottle = useMemo(
     () => getIntakeThrottleWarning(todayStr, allLeads),
@@ -556,7 +624,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   const handleToggleLeadWarmup = (lead: ChannelLead) => {
     const isCurrentlyWarmed = lead.warmupStatus === 'warmed';
     const platform = getLeadWarmupPlatform(lead);
-    const currentCooldown = platform === 'instagram' ? igWarmupCooldownMs : fbWarmupCooldownMs;
+    const currentCooldown = getWarmupCooldownRemaining(platform);
 
     // If attempting to warm up a lead while this platform is in an active cooling break:
     if (!isCurrentlyWarmed && currentCooldown > 0) {
@@ -588,10 +656,11 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     if (nextVal) {
       // Start randomized 2-3 minute cooling gap strictly for this platform
       const cooldownMs = startWarmupCooldown(platform);
+      const nextExp = Date.now() + cooldownMs;
       if (platform === 'instagram') {
-        setIgWarmupCooldownMs(cooldownMs);
+        setIgWarmupExpiresAt(nextExp);
       } else {
-        setFbWarmupCooldownMs(cooldownMs);
+        setFbWarmupExpiresAt(nextExp);
       }
 
       if (warmupTotalNeeded <= 1 && warmupTotalScheduled > 0) {
@@ -623,7 +692,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     }
     if (isLeadDismissedToday(lead)) return false;
 
-    const resolved = resolveLeadCadenceStep(lead, todayStr);
+    const resolved = resolvedStepByLeadKey.get(`${lead.channel}::${lead.id}`) ?? resolveLeadCadenceStep(lead, todayStr);
 
     if (resolved.stageNumber === 0) {
       if (!lead.scheduledDate) return false;
@@ -659,12 +728,12 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   const todayIgLeads = useMemo(() => {
     const filtered = instagramLeads.filter((l) => isStrictDispatchQueueEligible(l, false));
     return sortLeadsByWavePriority(filtered);
-  }, [instagramLeads, todayStr, warmupOverrideActive]);
+  }, [instagramLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive]);
 
   const todayCombinedLeads = useMemo(() => {
     const filtered = effectiveCombinedLeads.filter((l) => isStrictDispatchQueueEligible(l, true));
     return sortLeadsByWavePriority(filtered);
-  }, [effectiveCombinedLeads, todayStr, warmupOverrideActive]);
+  }, [effectiveCombinedLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive]);
 
   // Quota and Stats: single-pass cadence resolution across every due lead in each dispatch queue
   const summarizeDispatchQueue = (leads: ChannelLead[], targetDate: string) => {
@@ -672,7 +741,8 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     let followupsDue = 0;
 
     for (const lead of leads) {
-      const resolved = resolveLeadCadenceStep(lead, targetDate);
+      const resolved =
+        resolvedStepByLeadKey.get(`${lead.channel}::${lead.id}`) ?? resolveLeadCadenceStep(lead, targetDate);
       if (
         resolved.isFollowupDue ||
         resolved.stageNumber === 4 ||
@@ -707,16 +777,13 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     lead: ChannelLead,
     stageNumber: 0 | 4 | 8 | 14 | null
   ): { allowed: boolean; reason?: string } => {
-    if (stageNumber === 0) {
-      return validateD0SpecificFact(lead.D0_Specific_Fact);
-    }
     if (stageNumber === 8) {
       return validateD8ProofFreshness(lead, todayStr);
     }
     return { allowed: true };
   };
 
-  // Eligible leads ready for native bulk scheduling (respecting Previous-Day Warm-Up Law, Channel Isolation, & D0/D8 Guards)
+  // Eligible leads ready for native bulk scheduling (respecting Previous-Day Warm-Up Law, Channel Isolation, & D8 Guard)
   const eligibleIgScheduledLeads = useMemo(() => {
     return todayIgLeads.filter((lead) => {
       if (lead.channel !== 'instagram') return false;
@@ -771,10 +838,11 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
 
     // Trigger the 12-minute anti-spam cooldown for this channel!
     startChannelCooldown(channelKey);
+    const nextExp = getChannelCooldownExpiresAt(channelKey) || Date.now() + 12 * 60 * 1000;
     if (channelKey === 'instagram') {
-      setIgCooldownMs(12 * 60 * 1000);
+      setIgCooldownExpiresAt(nextExp);
     } else {
-      setCombinedCooldownMs(12 * 60 * 1000);
+      setCombinedCooldownExpiresAt(nextExp);
     }
   };
 
@@ -1228,14 +1296,16 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
             </div>
           </div>
 
-          {(igCooldownMs > 0 || combinedCooldownMs > 0) && (
+          {(isIgCooldownActive || isCombinedCooldownActive) && (
             <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-200 text-xs font-mono font-bold self-start sm:self-auto shadow-sm">
               <Timer className="w-4 h-4 text-amber-400 animate-spin shrink-0" />
               <span>
                 12-Min Spacing Active:{' '}
-                {igCooldownMs > 0 ? `IG (${formatCooldownTime(igCooldownMs)})` : ''}
-                {igCooldownMs > 0 && combinedCooldownMs > 0 ? ' · ' : ''}
-                {combinedCooldownMs > 0 ? `Combined (${formatCooldownTime(combinedCooldownMs)})` : ''}
+                {isIgCooldownActive && <CooldownTimer expiresAt={igCooldownExpiresAt} prefix="IG (" suffix=")" />}
+                {isIgCooldownActive && isCombinedCooldownActive ? ' · ' : ''}
+                {isCombinedCooldownActive && (
+                  <CooldownTimer expiresAt={combinedCooldownExpiresAt} prefix="Combined (" suffix=")" />
+                )}
               </span>
             </div>
           )}
@@ -1594,10 +1664,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                   <span className="text-xs font-mono text-pink-300/80 uppercase font-semibold">Quota: 6 DMs/Day</span>
                 </div>
               </div>
-              {igCooldownMs > 0 && (
+              {isIgCooldownActive && (
                 <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-mono font-bold flex items-center gap-1">
                   <Timer className="w-3.5 h-3.5 animate-spin" />
-                  <span>{formatCooldownTime(igCooldownMs)}</span>
+                  <CooldownTimer expiresAt={igCooldownExpiresAt} />
                 </span>
               )}
             </div>
@@ -1636,10 +1706,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                   <span className="text-xs font-mono text-indigo-300/80 uppercase font-semibold">Quota: 4 Messages/Day (FB + Email)</span>
                 </div>
               </div>
-              {combinedCooldownMs > 0 && (
+              {isCombinedCooldownActive && (
                 <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-mono font-bold flex items-center gap-1">
                   <Timer className="w-3.5 h-3.5 animate-spin" />
-                  <span>{formatCooldownTime(combinedCooldownMs)}</span>
+                  <CooldownTimer expiresAt={combinedCooldownExpiresAt} />
                 </span>
               )}
             </div>
@@ -1727,22 +1797,22 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           </div>
 
           {/* Randomized 2-3 Minute Platform Cooling Gap Status Banners */}
-          {(igWarmupCooldownMs > 0 || fbWarmupCooldownMs > 0) && (
+          {(isIgWarmupCooling || isFbWarmupCooling) && (
             <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-              {igWarmupCooldownMs > 0 && (
+              {isIgWarmupCooling && (
                 <div
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pink-500/15 border border-pink-500/30 text-pink-200 text-xs font-mono font-bold shadow-sm"
                   title="Randomized 2-3 minute gap to protect account health."
                 >
-                  <span>🔥 IG {formatCooldownTime(igWarmupCooldownMs)}</span>
+                  <CooldownTimer expiresAt={igWarmupExpiresAt} prefix="🔥 IG " />
                 </div>
               )}
-              {fbWarmupCooldownMs > 0 && (
+              {isFbWarmupCooling && (
                 <div
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-200 text-xs font-mono font-bold shadow-sm"
                   title="Randomized 2-3 minute gap to protect account health."
                 >
-                  <span>🔥 FB {formatCooldownTime(fbWarmupCooldownMs)}</span>
+                  <CooldownTimer expiresAt={fbWarmupExpiresAt} prefix="🔥 FB " />
                 </div>
               )}
             </div>
@@ -1760,9 +1830,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {warmupForTomorrowLeads.map((lead) => {
               const leadPlat = getLeadWarmupPlatform(lead);
-              const leadCooldown = leadPlat === 'instagram' ? igWarmupCooldownMs : fbWarmupCooldownMs;
+              const leadExpiresAt = leadPlat === 'instagram' ? igWarmupExpiresAt : fbWarmupExpiresAt;
               const isLeadWarmedNow = lead.warmupStatus === 'warmed';
-              const isCooling = !isLeadWarmedNow && leadCooldown > 0;
+              const isCooling = !isLeadWarmedNow && leadExpiresAt > nowSnapshot;
 
               return (
                 <div
@@ -1840,7 +1910,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       className="px-3 py-1.5 rounded-xl text-xs font-bold font-mono transition flex items-center gap-1.5 cursor-pointer shadow-sm active:scale-95 shrink-0 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40"
                       title="Randomized 2-3 minute gap to protect account health."
                     >
-                      <span>🔥 {formatCooldownTime(leadCooldown)}</span>
+                      <CooldownTimer expiresAt={leadExpiresAt} prefix="🔥 " />
                     </button>
                   ) : (
                     <button
@@ -1931,18 +2001,22 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
             )}
 
             {/* Anti-Spam Cooldown Active Notice */}
-            {igCooldownMs > 0 && (
+            {isIgCooldownActive && (
               <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-mono flex items-center justify-between gap-3 shadow-lg animate-in fade-in">
                 <div className="flex items-center gap-2.5">
                   <Timer className="w-5 h-5 text-amber-400 animate-spin shrink-0" />
                   <div>
                     <strong className="text-white block font-sans">⏱️ 12-Minute Spaced Out Lock Active (Live Sends Only)</strong>
-                    <span>Applies to manual "Mark as Sent" only. Use "✅ Scheduled" or "Log All Scheduled as Sent" to bypass lock. Unlocks in {formatCooldownTime(igCooldownMs)}.</span>
+                    <span>
+                      Applies to manual "Mark as Sent" only. Use "✅ Scheduled" or "Log All Scheduled as Sent" to bypass lock. Unlocks in{' '}
+                      <CooldownTimer expiresAt={igCooldownExpiresAt} />.
+                    </span>
                   </div>
                 </div>
-                <span className="text-lg font-black font-mono text-amber-300 tabular-nums">
-                  {formatCooldownTime(igCooldownMs)}
-                </span>
+                <CooldownTimer
+                  expiresAt={igCooldownExpiresAt}
+                  className="text-lg font-black font-mono text-amber-300 tabular-nums"
+                />
               </div>
             )}
 
@@ -1988,7 +2062,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
             ) : (
               <div className="space-y-4">
                 {todayIgLeads.map((lead) => {
-                  const cadenceStep = resolveLeadCadenceStep(lead, todayStr);
+                  const cadenceStep =
+                    resolvedStepByLeadKey.get(`${lead.channel}::${lead.id}`) ??
+                    resolveLeadCadenceStep(lead, todayStr);
                   if (cadenceStep.stageNumber === null) return null;
                   const stageNumber: 0 | 4 | 8 | 14 = cadenceStep.stageNumber;
                   const stepNumber: 0 | 1 | 2 | 3 =
@@ -2000,12 +2076,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                   const isWarmedBeforeToday = isLeadWarmedBeforeToday(lead, todayStr);
                   const isWarmedToday = isLeadWarmedToday(lead, todayStr);
                   const isLockedByWarmup = !isWarmedBeforeToday && stageNumber === 0;
-                  const isLockedByTimer = igCooldownMs > 0;
-                  const d0FactCheck = stageNumber === 0 ? validateD0SpecificFact(lead.D0_Specific_Fact) : null;
+                  const isLockedByTimer = isIgCooldownActive;
                   const d8ProofCheck = stageNumber === 8 ? validateD8ProofFreshness(lead, todayStr) : null;
-                  const isGuardBlocked = Boolean(
-                    (d0FactCheck && !d0FactCheck.allowed) || (d8ProofCheck && !d8ProofCheck.allowed)
-                  );
+                  const isGuardBlocked = Boolean(d8ProofCheck && !d8ProofCheck.allowed);
 
                   const stepBadgeStyle =
                     stageNumber === 0
@@ -2094,42 +2167,6 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                           {activeMessage}
                         </p>
                       </div>
-
-                      {/* D0 Specific Fact Guard (IG Stage 0) */}
-                      {stageNumber === 0 && d0FactCheck && (
-                        <div
-                          className={`p-3 rounded-xl border space-y-2 ${
-                            d0FactCheck.allowed
-                              ? 'border-emerald-500/25 bg-emerald-950/15'
-                              : 'border-rose-500/40 bg-rose-950/20'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="font-mono font-bold text-slate-200">
-                              D0 Specific Fact Guard
-                            </span>
-                            <span
-                              className={`text-[11px] font-medium ${
-                                d0FactCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
-                              }`}
-                            >
-                              {d0FactCheck.allowed ? 'Verified fact ready' : d0FactCheck.reason}
-                            </span>
-                          </div>
-                          <input
-                            type="text"
-                            value={lead.D0_Specific_Fact || ''}
-                            onChange={(e) =>
-                              handleUpdateLead({
-                                ...lead,
-                                D0_Specific_Fact: e.target.value,
-                              })
-                            }
-                            placeholder="e.g. Linktree menu PDF in bio takes 3 taps on mobile"
-                            className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-pink-500"
-                          />
-                        </div>
-                      )}
 
                       {/* D8 Stale Screenshot Guard (IG Stage 8) */}
                       {stageNumber === 8 && d8ProofCheck && (
@@ -2281,10 +2318,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                             type="button"
                             disabled
                             className="px-4 py-2 rounded-xl bg-slate-800 border border-rose-500/30 text-rose-300 text-xs font-mono font-bold flex items-center gap-2 cursor-not-allowed opacity-85"
-                            title={d0FactCheck?.reason || d8ProofCheck?.reason}
+                            title={d8ProofCheck?.reason}
                           >
                             <Lock className="w-3.5 h-3.5 text-rose-400" />
-                            <span>{stageNumber === 0 ? '🔒 Missing D0 Fact' : '🔒 D8 Proof Guard Active'}</span>
+                            <span>🔒 D8 Proof Guard Active</span>
                           </button>
                         ) : (
                           <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -2307,10 +2344,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                                 type="button"
                                 disabled
                                 className="px-4 py-2 rounded-xl bg-slate-800 border border-white/10 text-slate-400 text-xs font-bold flex items-center gap-2 cursor-not-allowed"
-                                title={`Manual live send locked for 12 minutes to prevent spam. Unlocks in ${formatCooldownTime(igCooldownMs)}`}
+                                title="Manual live send locked for 12 minutes to prevent spam."
                               >
                                 <Lock className="w-3.5 h-3.5 text-amber-400" />
-                                <span>⏱️ Locked ({formatCooldownTime(igCooldownMs)})</span>
+                                <CooldownTimer expiresAt={igCooldownExpiresAt} prefix="⏱️ Locked (" suffix=")" />
                               </button>
                             ) : (
                               <button
@@ -2407,18 +2444,22 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
             )}
 
             {/* Anti-Spam Cooldown Active Notice */}
-            {combinedCooldownMs > 0 && (
+            {isCombinedCooldownActive && (
               <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-mono flex items-center justify-between gap-3 shadow-lg animate-in fade-in">
                 <div className="flex items-center gap-2.5">
                   <Timer className="w-5 h-5 text-amber-400 animate-spin shrink-0" />
                   <div>
                     <strong className="text-white block font-sans">⏱️ 12-Minute Spaced Out Lock Active (Live Sends Only)</strong>
-                    <span>Applies to manual "Mark as Sent" only. Use "✅ Scheduled" or "Log All Scheduled as Sent" to bypass lock. Unlocks in {formatCooldownTime(combinedCooldownMs)}.</span>
+                    <span>
+                      Applies to manual "Mark as Sent" only. Use "✅ Scheduled" or "Log All Scheduled as Sent" to bypass lock. Unlocks in{' '}
+                      <CooldownTimer expiresAt={combinedCooldownExpiresAt} />.
+                    </span>
                   </div>
                 </div>
-                <span className="text-lg font-black font-mono text-amber-300 tabular-nums">
-                  {formatCooldownTime(combinedCooldownMs)}
-                </span>
+                <CooldownTimer
+                  expiresAt={combinedCooldownExpiresAt}
+                  className="text-lg font-black font-mono text-amber-300 tabular-nums"
+                />
               </div>
             )}
 
@@ -2464,7 +2505,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
             ) : (
               <div className="space-y-4">
                 {todayCombinedLeads.map((lead) => {
-                  const cadenceStep = resolveLeadCadenceStep(lead, todayStr);
+                  const cadenceStep =
+                    resolvedStepByLeadKey.get(`${lead.channel}::${lead.id}`) ??
+                    resolveLeadCadenceStep(lead, todayStr);
                   if (cadenceStep.stageNumber === null) return null;
                   const stageNumber: 0 | 4 | 8 | 14 = cadenceStep.stageNumber;
                   const stepNumber: 0 | 1 | 2 | 3 =
@@ -2477,12 +2520,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                   const isWarmedBeforeToday = isLeadWarmedBeforeToday(lead, todayStr);
                   const isWarmedToday = isLeadWarmedToday(lead, todayStr);
                   const isLockedByWarmup = isFbLead && !isWarmedBeforeToday && stageNumber === 0;
-                  const isLockedByTimer = combinedCooldownMs > 0;
-                  const d0FactCheck = stageNumber === 0 ? validateD0SpecificFact(lead.D0_Specific_Fact) : null;
+                  const isLockedByTimer = isCombinedCooldownActive;
                   const d8ProofCheck = stageNumber === 8 ? validateD8ProofFreshness(lead, todayStr) : null;
-                  const isGuardBlocked = Boolean(
-                    (d0FactCheck && !d0FactCheck.allowed) || (d8ProofCheck && !d8ProofCheck.allowed)
-                  );
+                  const isGuardBlocked = Boolean(d8ProofCheck && !d8ProofCheck.allowed);
 
                   const stepBadgeStyle =
                     stageNumber === 0
@@ -2579,42 +2619,6 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                           {activeMessage}
                         </p>
                       </div>
-
-                      {/* D0 Specific Fact Guard (Combined Stage 0) */}
-                      {stageNumber === 0 && d0FactCheck && (
-                        <div
-                          className={`p-3 rounded-xl border space-y-2 ${
-                            d0FactCheck.allowed
-                              ? 'border-emerald-500/25 bg-emerald-950/15'
-                              : 'border-rose-500/40 bg-rose-950/20'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="font-mono font-bold text-slate-200">
-                              D0 Specific Fact Guard
-                            </span>
-                            <span
-                              className={`text-[11px] font-medium ${
-                                d0FactCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
-                              }`}
-                            >
-                              {d0FactCheck.allowed ? 'Verified fact ready' : d0FactCheck.reason}
-                            </span>
-                          </div>
-                          <input
-                            type="text"
-                            value={lead.D0_Specific_Fact || ''}
-                            onChange={(e) =>
-                              handleUpdateLead({
-                                ...lead,
-                                D0_Specific_Fact: e.target.value,
-                              })
-                            }
-                            placeholder="e.g. Ordering link on website takes 4 clicks or menu is image PDF"
-                            className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                          />
-                        </div>
-                      )}
 
                       {/* D8 Stale Screenshot Guard (Combined Stage 8) */}
                       {stageNumber === 8 && d8ProofCheck && (
@@ -2766,10 +2770,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                             type="button"
                             disabled
                             className="px-4 py-2 rounded-xl bg-slate-800 border border-rose-500/30 text-rose-300 text-xs font-mono font-bold flex items-center gap-2 cursor-not-allowed opacity-85"
-                            title={d0FactCheck?.reason || d8ProofCheck?.reason}
+                            title={d8ProofCheck?.reason}
                           >
                             <Lock className="w-3.5 h-3.5 text-rose-400" />
-                            <span>{stageNumber === 0 ? '🔒 Missing D0 Fact' : '🔒 D8 Proof Guard Active'}</span>
+                            <span>🔒 D8 Proof Guard Active</span>
                           </button>
                         ) : (
                           <div className="flex items-center gap-2 flex-wrap justify-end">
@@ -2792,10 +2796,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                                 type="button"
                                 disabled
                                 className="px-4 py-2 rounded-xl bg-slate-800 border border-white/10 text-slate-400 text-xs font-bold flex items-center gap-2 cursor-not-allowed"
-                                title={`Manual live send locked for 12 minutes to space out outreach. Unlocks in ${formatCooldownTime(combinedCooldownMs)}`}
+                                title="Manual live send locked for 12 minutes to space out outreach."
                               >
                                 <Lock className="w-3.5 h-3.5 text-amber-400" />
-                                <span>⏱️ Locked ({formatCooldownTime(combinedCooldownMs)})</span>
+                                <CooldownTimer expiresAt={combinedCooldownExpiresAt} prefix="⏱️ Locked (" suffix=")" />
                               </button>
                             ) : (
                               <button
@@ -2866,12 +2870,12 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       <Instagram className="w-4 h-4" />
                       <span>Instagram Leads (for Tomorrow)</span>
                     </div>
-                    {igWarmupCooldownMs > 0 && (
+                    {isIgWarmupCooling && (
                       <div
                         className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-pink-500/15 border border-pink-500/30 text-pink-200 text-xs font-mono font-bold shadow-sm"
                         title="Randomized 2-3 minute gap to protect account health."
                       >
-                        <span>🔥 {formatCooldownTime(igWarmupCooldownMs)}</span>
+                        <CooldownTimer expiresAt={igWarmupExpiresAt} prefix="🔥 " />
                       </div>
                     )}
                   </div>
@@ -2884,7 +2888,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                         .map((lead) => {
                           const route = getBlindRouteLink(lead, 'warmup');
                           const isLeadWarmedNow = lead.warmupStatus === 'warmed';
-                          const isCooling = !isLeadWarmedNow && igWarmupCooldownMs > 0;
+                          const isCooling = !isLeadWarmedNow && isIgWarmupCooling;
                           return (
                             <div
                               key={lead.id}
@@ -2938,7 +2942,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                                   className="px-3 py-1.5 rounded-xl text-xs font-bold font-mono transition flex items-center gap-1.5 cursor-pointer shrink-0 bg-pink-500/15 hover:bg-pink-500/25 text-pink-300 border border-pink-500/40"
                                   title="Randomized 2-3 minute gap to protect account health."
                                 >
-                                  <span>🔥 {formatCooldownTime(igWarmupCooldownMs)}</span>
+                                  <CooldownTimer expiresAt={igWarmupExpiresAt} prefix="🔥 " />
                                 </button>
                               ) : (
                                 <button
@@ -2963,12 +2967,12 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       <Facebook className="w-4 h-4" />
                       <span>Combined Outreach (Facebook - for Tomorrow)</span>
                     </div>
-                    {fbWarmupCooldownMs > 0 && (
+                    {isFbWarmupCooling && (
                       <div
                         className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-200 text-xs font-mono font-bold shadow-sm"
                         title="Randomized 2-3 minute gap to protect account health."
                       >
-                        <span>🔥 {formatCooldownTime(fbWarmupCooldownMs)}</span>
+                        <CooldownTimer expiresAt={fbWarmupExpiresAt} prefix="🔥 " />
                       </div>
                     )}
                   </div>
@@ -2981,7 +2985,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                         .map((lead) => {
                           const route = getBlindRouteLink(lead, 'warmup');
                           const isLeadWarmedNow = lead.warmupStatus === 'warmed';
-                          const isCooling = !isLeadWarmedNow && fbWarmupCooldownMs > 0;
+                          const isCooling = !isLeadWarmedNow && isFbWarmupCooling;
                           return (
                             <div
                               key={lead.id}
@@ -3035,7 +3039,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                                   className="px-3 py-1.5 rounded-xl text-xs font-bold font-mono transition flex items-center gap-1.5 cursor-pointer shrink-0 bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 border border-sky-500/40"
                                   title="Randomized 2-3 minute gap to protect account health."
                                 >
-                                  <span>🔥 {formatCooldownTime(fbWarmupCooldownMs)}</span>
+                                  <CooldownTimer expiresAt={fbWarmupExpiresAt} prefix="🔥 " />
                                 </button>
                               ) : (
                                 <button

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import {
   Trash2,
   Download,
@@ -102,7 +102,6 @@ import {
   CADENCE_STATUS_LABELS,
   getHostileSuppressedMatch,
   normalizeLegacyLeadStatus,
-  validateD0SpecificFact,
 } from '../../utils/salesPipeline';
 
 interface LeadsSubPageProps {
@@ -131,7 +130,7 @@ interface SortableLeadRowProps {
   onDeleteLead: (id: string) => void;
 }
 
-function SortableLeadRow({
+const SortableLeadRow = React.memo(function SortableLeadRow({
   lead,
   channel,
   lockReason,
@@ -377,7 +376,7 @@ function SortableLeadRow({
           )}
 
           {isDueToday && (
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm animate-pulse">
+            <span className="px-1.5 py-0.5 rounded text-[10px] font-black uppercase font-mono bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 shadow-sm">
               TODAY
             </span>
           )}
@@ -465,7 +464,7 @@ function SortableLeadRow({
             )}
             <span>Prompt</span>
             {hasPrompt && (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             )}
           </button>
 
@@ -491,7 +490,7 @@ function SortableLeadRow({
             )}
             <span>Edit Sequence</span>
             {isGreen && (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             )}
           </button>
 
@@ -542,7 +541,7 @@ function SortableLeadRow({
       </td>
     </tr>
   );
-}
+});
 
 export function LeadsSubPage({
   channel,
@@ -558,6 +557,8 @@ export function LeadsSubPage({
   const [selectedLeadIds, setSelectedLeadIds] = useState<Set<string>>(new Set());
   const [highlightedLeadId, setHighlightedLeadId] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLTableRowElement | null>>({});
+  const leadsRef = useRef(leads);
+  leadsRef.current = leads;
   const [backstageToast, setBackstageToast] = useState<string | null>(null);
   const [duplicateAlert, setDuplicateAlert] = useState<{
     message: string;
@@ -633,7 +634,6 @@ export function LeadsSubPage({
   // Prompt Modal State
   const [editingPromptLead, setEditingPromptLead] = useState<ChannelLead | null>(null);
   const [rawPromptText, setRawPromptText] = useState('');
-  const [promptD0Fact, setPromptD0Fact] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [pastedPrompt, setPastedPrompt] = useState(false);
   const [promptPasteError, setPromptPasteError] = useState<string | null>(null);
@@ -723,6 +723,7 @@ export function LeadsSubPage({
   }, [leads]);
 
   // Combined Voice Type & Search Query filter
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const isFiltered = selectedVoiceFilter !== 'all' || searchQuery.trim().length > 0;
 
   const filteredLeads = useMemo(() => {
@@ -730,8 +731,8 @@ export function LeadsSubPage({
     if (selectedVoiceFilter !== 'all') {
       result = result.filter((l) => l.voiceType === selectedVoiceFilter);
     }
-    if (searchQuery.trim()) {
-      const q = searchQuery.toLowerCase();
+    if (deferredSearchQuery.trim()) {
+      const q = deferredSearchQuery.toLowerCase();
       result = result.filter(
         (l) =>
           l.id.toLowerCase().includes(q) ||
@@ -740,7 +741,7 @@ export function LeadsSubPage({
       );
     }
     return result;
-  }, [sortedLeads, selectedVoiceFilter, searchQuery]);
+  }, [sortedLeads, selectedVoiceFilter, deferredSearchQuery]);
 
   // Deep-link focus: scroll to & highlight a lead navigated from the Evidence tab
   useEffect(() => {
@@ -797,14 +798,18 @@ export function LeadsSubPage({
       .map((lead) => lead.id);
   }, [filteredLeads, isFiltered]);
 
-  const lockCounts = useMemo(() => {
+  const { lockReasonMap, lockCounts } = useMemo(() => {
+    const map = new Map<string, LeadLockReason>();
     let fixedCount = 0;
     let movableCount = 0;
-    for (const l of sortedLeads) {
-      if (getLeadLockReason(l) !== null) fixedCount++;
+    for (let i = 0; i < sortedLeads.length; i++) {
+      const l = sortedLeads[i];
+      const reason = getLeadLockReason(l);
+      map.set(l.id, reason);
+      if (reason !== null) fixedCount++;
       else movableCount++;
     }
-    return { fixedCount, movableCount };
+    return { lockReasonMap: map, lockCounts: { fixedCount, movableCount } };
   }, [sortedLeads]);
 
   const handleDragStart = (_event: DragStartEvent) => {
@@ -830,17 +835,28 @@ export function LeadsSubPage({
     }
   };
 
-  const handleMoveLeadToNumber = (leadId: string, targetNumber: number) => {
-    const result = moveChannelLeadToNumericId(leads, leadId, targetNumber, channel);
-    if (result.movedLead && result.newId && result.oldId !== result.newId) {
-      onUpdateLeads(result.reorderedLeads);
-      setAddedToast(
-        result.adjustedForLock && result.requestedId
-          ? `Moved "${result.movedLead.name}": ${result.oldId} → ${result.newId} (${result.requestedId} is locked)`
-          : `Moved "${result.movedLead.name}": ${result.oldId} → ${result.newId}`
-      );
-    }
-  };
+  const handleMoveLeadToNumber = useCallback(
+    (leadId: string, targetNumber: number) => {
+      const result = moveChannelLeadToNumericId(leadsRef.current, leadId, targetNumber, channel);
+      if (result.movedLead && result.newId && result.oldId !== result.newId) {
+        onUpdateLeads(result.reorderedLeads);
+        setAddedToast(
+          result.adjustedForLock && result.requestedId
+            ? `Moved "${result.movedLead.name}": ${result.oldId} → ${result.newId} (${result.requestedId} is locked)`
+            : `Moved "${result.movedLead.name}": ${result.oldId} → ${result.newId}`
+        );
+      }
+    },
+    [channel, onUpdateLeads]
+  );
+
+  const registerRowRef = useCallback((id: string, el: HTMLTableRowElement | null) => {
+    rowRefs.current[id] = el;
+  }, []);
+
+  const handleOpenEvidence = useCallback((lead: ChannelLead) => {
+    setEvidenceModalLead(lead);
+  }, []);
 
   // Keep Prompt Modal & textarea scroll stable on paste
   useLayoutEffect(() => {
@@ -882,7 +898,7 @@ export function LeadsSubPage({
   }, [editingPromptLead?.id]);
 
   // Open Prompt Modal
-  const handleOpenEditPrompt = (lead: ChannelLead) => {
+  const handleOpenEditPrompt = useCallback((lead: ChannelLead) => {
     pendingPromptScrollRef.current = null;
     setEditingPromptLead(lead);
     const initialRawPrompt =
@@ -891,13 +907,12 @@ export function LeadsSubPage({
       (lead.customPitch && lead.customPitch !== lead.initialDM ? lead.customPitch : '') ||
       '';
     setRawPromptText(initialRawPrompt);
-    setPromptD0Fact(lead.D0_Specific_Fact || '');
     setCopiedPrompt(false);
     setPastedPrompt(false);
     setPromptPasteError(null);
     setPromptSaveSuccess(false);
     setPromptDeletedFeedback(false);
-  };
+  }, []);
 
   const getClipboardBlockedMessage = () => {
     const isIframe = typeof window !== 'undefined' && window.self !== window.top;
@@ -1005,7 +1020,6 @@ export function LeadsSubPage({
     if (!editingPromptLead) return;
 
     const trimmedPrompt = rawPromptText.trim();
-    const trimmedFact = promptD0Fact.trim();
     const updated = leads.map((l) => {
       if (l.id === editingPromptLead.id) {
         return {
@@ -1013,7 +1027,6 @@ export function LeadsSubPage({
           prompt: trimmedPrompt || undefined,
           leadAnalysis: trimmedPrompt || undefined,
           analysisSavedAt: trimmedPrompt ? new Date().toISOString() : undefined,
-          D0_Specific_Fact: trimmedFact || undefined,
           customPitch:
             !trimmedPrompt && l.customPitch && l.customPitch !== l.initialDM
               ? l.initialDM || ''
@@ -1033,7 +1046,7 @@ export function LeadsSubPage({
   };
 
   // Open Edit Sequence Modal (starts empty unless operator has written text)
-  const handleOpenEditSequence = (lead: ChannelLead) => {
+  const handleOpenEditSequence = useCallback((lead: ChannelLead) => {
     setEditingLead(lead);
     setInitialDmText(lead.initialDM || lead.customPitch || '');
     setDay4Text(lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '');
@@ -1042,7 +1055,7 @@ export function LeadsSubPage({
     setPastedSequenceStep(null);
     setSequencePasteError(null);
     setSaveSuccess(false);
-  };
+  }, []);
 
   const focusSequenceStep = (step: 'initial' | 'day4' | 'day8' | 'day14') => {
     const targetRef =
@@ -1139,14 +1152,14 @@ export function LeadsSubPage({
     }, 1200);
   };
 
-  const toggleSelectLead = (id: string) => {
+  const toggleSelectLead = useCallback((id: string) => {
     setSelectedLeadIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
-  };
+  }, []);
 
   const allFilteredSelected =
     filteredLeads.length > 0 && filteredLeads.every((l) => selectedLeadIds.has(l.id));
@@ -1184,7 +1197,7 @@ export function LeadsSubPage({
 
     const idSet = new Set(ids);
     archiveLeadsWithChoice(toArchive, channel, choice, cancelReason);
-    const remaining = removeAndResequenceActiveLeads(leads, idSet, channel);
+    const remaining = removeAndResequenceActiveLeads(leadsRef.current, idSet, channel);
     onUpdateLeads(remaining);
 
     setSelectedLeadIds((prev) => {
@@ -1208,26 +1221,32 @@ export function LeadsSubPage({
     }
   };
 
-  const handleSoftDeleteLeads = (ids: string[]) => {
-    const idSet = new Set(ids);
-    const toArchive = leads.filter((l) => idSet.has(l.id));
-    if (toArchive.length === 0) return;
+  const handleSoftDeleteLeads = useCallback(
+    (ids: string[]) => {
+      const idSet = new Set(ids);
+      const toArchive = leadsRef.current.filter((l) => idSet.has(l.id));
+      if (toArchive.length === 0) return;
 
-    if (toArchive.some((l) => hasLeadSentHistory(l))) {
-      setPendingArchiveModal({
-        leadsToArchive: toArchive,
-        ids,
-        cancelReason: 'Cancelled by operator',
-      });
-      return;
-    }
+      if (toArchive.some((l) => hasLeadSentHistory(l))) {
+        setPendingArchiveModal({
+          leadsToArchive: toArchive,
+          ids,
+          cancelReason: 'Cancelled by operator',
+        });
+        return;
+      }
 
-    finalizeSoftDelete(toArchive, ids, 'keep_running');
-  };
+      finalizeSoftDelete(toArchive, ids, 'keep_running');
+    },
+    [channel, onUpdateLeads]
+  );
 
-  const handleDeleteLead = (id: string) => {
-    handleSoftDeleteLeads([id]);
-  };
+  const handleDeleteLead = useCallback(
+    (id: string) => {
+      handleSoftDeleteLeads([id]);
+    },
+    [handleSoftDeleteLeads]
+  );
 
   const handleCopyPrompt = (text: string) => {
     if (!text) return;
@@ -2020,18 +2039,16 @@ export function LeadsSubPage({
                         key={lead.id}
                         lead={lead}
                         channel={channel}
-                        lockReason={getLeadLockReason(lead)}
+                        lockReason={lockReasonMap.get(lead.id) ?? null}
                         isDndEnabled={!isFiltered}
                         isSelected={selectedLeadIds.has(lead.id)}
                         isHighlighted={highlightedLeadId === lead.id}
-                        registerRowRef={(id, el) => {
-                          rowRefs.current[id] = el;
-                        }}
+                        registerRowRef={registerRowRef}
                         onToggleSelect={toggleSelectLead}
                         onMoveToNumber={handleMoveLeadToNumber}
                         onOpenEditPrompt={handleOpenEditPrompt}
                         onOpenEditSequence={handleOpenEditSequence}
-                        onOpenEvidence={(l) => setEvidenceModalLead(l)}
+                        onOpenEvidence={handleOpenEvidence}
                         onDeleteLead={handleDeleteLead}
                       />
                     ))
@@ -2166,40 +2183,6 @@ export function LeadsSubPage({
                 placeholder="Paste or edit the raw strategy prompt / Gemini lead analysis..."
                 className="w-full h-64 min-h-[180px] p-3.5 rounded-xl bg-slate-950/80 border border-white/10 text-xs text-slate-100 font-mono placeholder-slate-600 leading-relaxed focus:outline-none focus:border-indigo-500 resize-y overflow-y-auto [overflow-anchor:none]"
               />
-
-              {/* D0 Specific Fact Guard Input */}
-              {(() => {
-                const factCheck = validateD0SpecificFact(promptD0Fact);
-                return (
-                  <div
-                    className={`rounded-xl border p-3 space-y-1.5 ${
-                      factCheck.allowed
-                        ? 'border-emerald-500/30 bg-emerald-950/15'
-                        : 'border-amber-500/35 bg-amber-950/15'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-mono font-bold text-slate-200">
-                        D0 Specific Fact (Required for D0 Send)
-                      </span>
-                      <span
-                        className={`text-[11px] font-medium ${
-                          factCheck.allowed ? 'text-emerald-300' : 'text-amber-300'
-                        }`}
-                      >
-                        {factCheck.allowed ? 'Verifiable element present' : factCheck.reason}
-                      </span>
-                    </div>
-                    <input
-                      type="text"
-                      value={promptD0Fact}
-                      onChange={(e) => setPromptD0Fact(e.target.value)}
-                      placeholder="e.g. Linktree PDF menu in bio takes 3 taps and has 4.7 rating on Google"
-                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
-                    />
-                  </div>
-                );
-              })()}
             </div>
 
             {/* Footer */}

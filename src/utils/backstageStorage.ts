@@ -9,6 +9,7 @@ import { getStrictVoiceTypeForId, recalculateAllVoiceTypes } from './voiceTypeEn
 import { buildArchivedLeadState, hasLeadSentHistory } from './leadLifecycle';
 import { appendDeletionLog } from './deletionLog';
 import { normalizeExistingLeadCadence } from './dataRepair';
+import { invalidateHostileSuppressionCache } from './salesPipeline';
 
 export const BACKSTAGE_STORAGE_KEY = 'outreach_backstage_leads_v1';
 
@@ -56,6 +57,7 @@ export function loadBackstageLeads(): ChannelLead[] {
 
     if (repaired) {
       localStorage.setItem(BACKSTAGE_STORAGE_KEY, JSON.stringify(normalized));
+      invalidateHostileSuppressionCache();
     }
 
     return normalized.sort((a, b) => {
@@ -75,6 +77,7 @@ export function loadBackstageLeads(): ChannelLead[] {
 export function saveBackstageLeads(leads: ChannelLead[]): void {
   try {
     localStorage.setItem(BACKSTAGE_STORAGE_KEY, JSON.stringify(leads));
+    invalidateHostileSuppressionCache();
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('backstage_leads_changed', { detail: leads }));
     }

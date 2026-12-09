@@ -1,5 +1,6 @@
 import { ChannelLead } from '../types';
 import {
+  invalidateHostileSuppressionCache,
   isProtectedPostReplyStatus,
   isTerminalLeadStatus,
   normalizeLegacyLeadStatus,
@@ -585,6 +586,10 @@ export function runDiagnosticDataRepair(dispatchEvent = true): DataRepairReport 
     } catch (err) {
       console.error(`Diagnostic data repair error on key "${key}":`, err);
     }
+  }
+
+  if (anyStoreUpdated) {
+    invalidateHostileSuppressionCache();
   }
 
   if (dispatchEvent && anyStoreUpdated && typeof window !== 'undefined') {

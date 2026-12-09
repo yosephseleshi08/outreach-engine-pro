@@ -11,19 +11,28 @@ export function getCooldownStorageKey(channel: 'instagram' | 'combined'): string
 }
 
 /**
- * Returns remaining cooldown in milliseconds (0 if no active cooldown).
+ * Returns the Unix epoch ms when the channel cooldown expires (0 if inactive).
  */
-export function getChannelCooldownRemaining(channel: 'instagram' | 'combined'): number {
+export function getChannelCooldownExpiresAt(channel: 'instagram' | 'combined'): number {
   try {
     const raw = localStorage.getItem(getCooldownStorageKey(channel));
     if (!raw) return 0;
     const expiresAt = parseInt(raw, 10);
-    if (isNaN(expiresAt)) return 0;
-    const remaining = expiresAt - Date.now();
-    return remaining > 0 ? remaining : 0;
+    if (isNaN(expiresAt) || expiresAt <= Date.now()) return 0;
+    return expiresAt;
   } catch {
     return 0;
   }
+}
+
+/**
+ * Returns remaining cooldown in milliseconds (0 if no active cooldown).
+ */
+export function getChannelCooldownRemaining(channel: 'instagram' | 'combined'): number {
+  const expiresAt = getChannelCooldownExpiresAt(channel);
+  if (!expiresAt) return 0;
+  const remaining = expiresAt - Date.now();
+  return remaining > 0 ? remaining : 0;
 }
 
 /**
@@ -69,23 +78,32 @@ export function getWarmupCooldownStorageKey(platform: 'instagram' | 'facebook'):
 }
 
 /**
- * Returns remaining warm-up cooldown in milliseconds for the given platform.
+ * Returns the Unix epoch ms when the platform warm-up cooldown expires (0 if inactive).
  */
-export function getWarmupCooldownRemaining(platform: 'instagram' | 'facebook'): number {
+export function getWarmupCooldownExpiresAt(platform: 'instagram' | 'facebook'): number {
   try {
     const raw = localStorage.getItem(getWarmupCooldownStorageKey(platform));
     if (!raw) return 0;
     const expiresAt = parseInt(raw, 10);
     if (isNaN(expiresAt)) return 0;
-    const remaining = expiresAt - Date.now();
-    if (remaining <= 0) {
+    if (expiresAt <= Date.now()) {
       localStorage.removeItem(getWarmupCooldownStorageKey(platform));
       return 0;
     }
-    return remaining;
+    return expiresAt;
   } catch {
     return 0;
   }
+}
+
+/**
+ * Returns remaining warm-up cooldown in milliseconds for the given platform.
+ */
+export function getWarmupCooldownRemaining(platform: 'instagram' | 'facebook'): number {
+  const expiresAt = getWarmupCooldownExpiresAt(platform);
+  if (!expiresAt) return 0;
+  const remaining = expiresAt - Date.now();
+  return remaining > 0 ? remaining : 0;
 }
 
 /**

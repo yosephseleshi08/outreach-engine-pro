@@ -77,14 +77,35 @@ export function readQuotaConfig(): QuotaConfig {
   };
 }
 
+let cachedDailyObligations: Record<string, DailyObligationSnapshot> | null = null;
+let obligationListenersBound = false;
+
+function ensureObligationCacheListeners(): void {
+  if (obligationListenersBound || typeof window === 'undefined') return;
+  obligationListenersBound = true;
+  window.addEventListener('storage', (e) => {
+    if (!e.key || e.key === DAILY_OBLIGATIONS_STORAGE_KEY) {
+      cachedDailyObligations = null;
+    }
+  });
+}
+
 export function loadAllDailyObligations(): Record<string, DailyObligationSnapshot> {
+  ensureObligationCacheListeners();
+  if (cachedDailyObligations !== null) {
+    return { ...cachedDailyObligations };
+  }
   try {
     if (typeof localStorage === 'undefined') return {};
     const raw = localStorage.getItem(DAILY_OBLIGATIONS_STORAGE_KEY);
-    if (!raw) return {};
+    if (!raw) {
+      cachedDailyObligations = {};
+      return {};
+    }
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed;
+      cachedDailyObligations = parsed;
+      return { ...parsed };
     }
   } catch (err) {
     console.error('Failed to load ridge_daily_obligations:', err);
@@ -96,6 +117,7 @@ export function saveAllDailyObligations(
   map: Record<string, DailyObligationSnapshot>
 ): void {
   try {
+    cachedDailyObligations = { ...map };
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(DAILY_OBLIGATIONS_STORAGE_KEY, JSON.stringify(map));
     }

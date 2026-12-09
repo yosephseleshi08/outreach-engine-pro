@@ -390,9 +390,24 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
     setTimeout(() => setScheduledBannerMsg(null), 5000);
   };
 
-  const activeSchedulableLeads = leads.filter((l) => l.cadenceStatus !== 'cancelled');
-  const scheduledCount = activeSchedulableLeads.filter((l) => Boolean(l.scheduledDate || l.initialSentDate)).length;
-  const unscheduledCount = activeSchedulableLeads.length - scheduledCount;
+  const { activeSchedulableLeads, scheduledCount, unscheduledCount } = useMemo(() => {
+    const active = leads.filter((l) => l.cadenceStatus !== 'cancelled');
+    const scheduled = active.filter((l) => Boolean(l.scheduledDate || l.initialSentDate)).length;
+    return {
+      activeSchedulableLeads: active,
+      scheduledCount: scheduled,
+      unscheduledCount: active.length - scheduled,
+    };
+  }, [leads]);
+
+  const resolvedStepMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof resolveLeadCadenceStep>>();
+    for (let i = 0; i < sortedLeads.length; i++) {
+      const l = sortedLeads[i];
+      map.set(l.id, resolveLeadCadenceStep(l, todayStr));
+    }
+    return map;
+  }, [sortedLeads, todayStr]);
 
   // Format date helper: e.g. "Wed, Nov 11, 2026"
   const formatDateDisplay = (dateStr?: string) => {
@@ -491,7 +506,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
                   const hasDate = Boolean(effectiveDate);
                   const isToday = isDateToday(effectiveDate);
                   const dayStyle = getScheduleDayStyle(effectiveDate);
-                  const resolved = resolveLeadCadenceStep(lead, todayStr);
+                  const resolved = resolvedStepMap.get(lead.id) ?? resolveLeadCadenceStep(lead, todayStr);
                   const daysSinceSent = normInitial ? Math.max(0, getDayDifference(todayStr, normInitial)) : 0;
 
                   const fuCount = lead.followupCount ?? 0;
@@ -562,7 +577,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
                                 <span>{formatDateDisplay(effectiveDate)}</span>
                               </span>
                               {isToday && (
-                                <span className="text-[10px] font-black uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 animate-pulse">
+                                <span className="text-[10px] font-black uppercase font-mono px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
                                   TODAY
                                 </span>
                               )}

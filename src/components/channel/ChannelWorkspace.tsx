@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Mail,
   Instagram,
@@ -102,49 +102,62 @@ export function ChannelWorkspace({
     }
   };
 
-  const theme = getChannelTheme();
+  const theme = useMemo(() => getChannelTheme(), [channel]);
   const todayStr = getLocalTodayStr();
-  const tomorrowStr = getLocalTomorrowStr();
 
-  // Warm-up counter: leads where clean scheduledDate === tomorrowStr && warmupStatus !== 'warmed'
-  const tomorrowLockedCount = leads.filter((lead) => {
-    if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead) || lead.isArchived) {
-      return false;
+  const { urgentCount, scheduledCount, evidenceCount, dmsReadyCount } = useMemo(() => {
+    let urgent = 0;
+    let scheduled = 0;
+    let evidence = 0;
+    let dmsReady = 0;
+
+    for (let i = 0; i < leads.length; i++) {
+      const l = leads[i];
+      if (l.customPitch) dmsReady++;
+      if (l.scheduledDate || l.initialSentDate) scheduled++;
+      if (getLeadEvidenceCount(l) > 0) evidence++;
+
+      if (!isLeadOutOfAutomatedSequence(l) && !isLeadSuppressedAcrossChannels(l)) {
+        const resolved = resolveLeadCadenceStep(l, todayStr);
+        if (resolved.stageNumber === 0) {
+          if (l.scheduledDate && l.scheduledDate <= todayStr) urgent++;
+        } else if (resolved.isFollowupDue) {
+          urgent++;
+        }
+      }
     }
-    const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
-    return cleanScheduledDate === tomorrowStr && lead.warmupStatus !== 'warmed';
-  }).length;
 
-  // Calculate actionable items in this channel for badge (Initial due + Day 4 + Day 8 + Day 14)
-  const urgentCount = leads.filter((l) => {
-    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
-    const resolved = resolveLeadCadenceStep(l, todayStr);
-    if (resolved.stageNumber === 0) {
-      return Boolean(l.scheduledDate && l.scheduledDate <= todayStr);
-    }
-    return resolved.isFollowupDue;
-  }).length;
+    return {
+      urgentCount: urgent,
+      scheduledCount: scheduled,
+      evidenceCount: evidence,
+      dmsReadyCount: dmsReady,
+    };
+  }, [leads, todayStr]);
 
-  const subTabs: { id: MultiChannelSubTab; label: string; icon: React.ReactNode; badge?: number }[] = [
-    {
-      id: 'leads',
-      label: 'Leads',
-      icon: <Users className="w-4 h-4" />,
-      badge: leads.length,
-    },
-    {
-      id: 'schedule',
-      label: 'Schedule',
-      icon: <Calendar className="w-4 h-4" />,
-      badge: leads.filter((l) => Boolean(l.scheduledDate || l.initialSentDate)).length,
-    },
-    {
-      id: 'mockup',
-      label: '📸 Evidence',
-      icon: null,
-      badge: leads.filter((l) => getLeadEvidenceCount(l) > 0).length,
-    },
-  ];
+  const subTabs: { id: MultiChannelSubTab; label: string; icon: React.ReactNode; badge?: number }[] = useMemo(
+    () => [
+      {
+        id: 'leads',
+        label: 'Leads',
+        icon: <Users className="w-4 h-4" />,
+        badge: leads.length,
+      },
+      {
+        id: 'schedule',
+        label: 'Schedule',
+        icon: <Calendar className="w-4 h-4" />,
+        badge: scheduledCount,
+      },
+      {
+        id: 'mockup',
+        label: '📸 Evidence',
+        icon: null,
+        badge: evidenceCount,
+      },
+    ],
+    [leads.length, scheduledCount, evidenceCount]
+  );
 
   return (
     <div className="space-y-6">
@@ -182,12 +195,12 @@ export function ChannelWorkspace({
           <div className="w-px h-6 bg-white/10" />
           <div>
             <span className="text-slate-500 block text-[10px] uppercase font-sans">DMs Ready</span>
-            <strong className="text-indigo-300 tabular-nums">{leads.filter((l) => !!l.customPitch).length}</strong>
+            <strong className="text-indigo-300 tabular-nums">{dmsReadyCount}</strong>
           </div>
           <div className="w-px h-6 bg-white/10" />
           <div>
             <span className="text-slate-500 block text-[10px] uppercase font-sans">Scheduled</span>
-            <strong className="text-slate-100 tabular-nums">{leads.filter((l) => Boolean(l.scheduledDate || l.initialSentDate)).length}</strong>
+            <strong className="text-slate-100 tabular-nums">{scheduledCount}</strong>
           </div>
         </div>
       </div>

@@ -67,9 +67,6 @@ const VALID_STATUS_SET = new Set<string>(ALL_CADENCE_LEAD_STATUSES);
 const SEASONAL_KEYWORDS_REGEX =
   /\b(thanksgiving|black\s*friday|cyber\s*monday|christmas|xmas|holiday\s*special|holiday\s*menu|holiday\s*hours|halloween|new\s*year'?s?|valentine'?s?|easter|hanukkah|kwanzaa|st\.?\s*patrick'?s?|cinco\s*de\s*mayo|super\s*bowl|pumpkin\s*spice|mother'?s\s*day|father'?s\s*day|memorial\s*day|labor\s*day|independence\s*day|4th\s*of\s*july|winter\s*special|summer\s*special|spring\s*special|fall\s*special)\b/i;
 
-const VERIFIABLE_ARTIFACT_REGEX =
-  /\b(menu|pdf|linktree|linktr\.ee|bio|toast|toasttab|doordash|ubereats|grubhub|square|clover|shopify|wix|squarespace|wordpress|yelp|google|maps|hours|open|closed|taco|tacos|burger|burgers|pizza|brisket|bbq|wing|wings|sushi|ramen|pho|pasta|steak|salad|coffee|latte|bakery|pastry|catering|patio|rooftop|bar|grill|diner|bistro|kitchen|checkout|order|ordering|online|mobile|website|site|url|link|broken|missing|slow|caption|reel|post|photo|video|story|highlights|street|ave|avenue|blvd|road|rd|plaza|downtown|neighborhood|parking|delivery|pickup|takeout|reservation|booking|chef|owner|family|review|reviews|stars|followers|following)\b/i;
-
 /**
  * Maps legacy leadStatus values to the 10-state Sales Pipeline model without wiping any send dates.
  */
@@ -221,6 +218,76 @@ function extractLeadIdentities(lead: Partial<ChannelLead>): {
   return { ig, fb, email, name, city };
 }
 
+interface HostileIndex {
+  hostileLeads: ChannelLead[];
+  idChannelMap: Map<string, ChannelLead>;
+  igMap: Map<string, ChannelLead>;
+  fbMap: Map<string, ChannelLead>;
+  emailMap: Map<string, ChannelLead>;
+  nameBuckets: Map<string, { lead: ChannelLead; city: string }[]>;
+}
+
+const providedPoolIndexCache = new WeakMap<ChannelLead[], HostileIndex>();
+let cachedStoredHostileIndex: HostileIndex | null = null;
+let hostileCacheListenersBound = false;
+
+export function invalidateHostileSuppressionCache(): void {
+  cachedStoredHostileIndex = null;
+}
+
+function ensureHostileCacheListeners(): void {
+  if (hostileCacheListenersBound || typeof window === 'undefined') return;
+  hostileCacheListenersBound = true;
+  const invalidate = () => {
+    cachedStoredHostileIndex = null;
+  };
+  window.addEventListener('channel_leads_changed', invalidate);
+  window.addEventListener('backstage_leads_changed', invalidate);
+  window.addEventListener('crm_data_repaired', invalidate);
+  window.addEventListener('storage', invalidate);
+}
+
+function buildHostileIndex(pool: ChannelLead[]): HostileIndex {
+  const hostileLeads: ChannelLead[] = [];
+  const idChannelMap = new Map<string, ChannelLead>();
+  const igMap = new Map<string, ChannelLead>();
+  const fbMap = new Map<string, ChannelLead>();
+  const emailMap = new Map<string, ChannelLead>();
+  const nameBuckets = new Map<string, { lead: ChannelLead; city: string }[]>();
+
+  for (const existing of pool) {
+    if (!isLeadPermanentlySuppressed(existing)) continue;
+    hostileLeads.push(existing);
+
+    if (existing.id && existing.channel) {
+      const idKey = `${existing.channel}::${existing.id}`;
+      if (!idChannelMap.has(idKey)) idChannelMap.set(idKey, existing);
+    }
+
+    const ex = extractLeadIdentities(existing);
+    if (ex.ig && !igMap.has(ex.ig)) igMap.set(ex.ig, existing);
+    if (ex.fb && !fbMap.has(ex.fb)) fbMap.set(ex.fb, existing);
+    if (ex.email && !emailMap.has(ex.email)) emailMap.set(ex.email, existing);
+    if (ex.name && ex.name.length >= 4) {
+      const list = nameBuckets.get(ex.name);
+      if (list) {
+        list.push({ lead: existing, city: ex.city });
+      } else {
+        nameBuckets.set(ex.name, [{ lead: existing, city: ex.city }]);
+      }
+    }
+  }
+
+  return {
+    hostileLeads,
+    idChannelMap,
+    igMap,
+    fbMap,
+    emailMap,
+    nameBuckets,
+  };
+}
+
 function readAllStoredLeadsSafe(): ChannelLead[] {
   const parseKey = (key: string): ChannelLead[] => {
     try {
@@ -240,6 +307,23 @@ function readAllStoredLeadsSafe(): ChannelLead[] {
   ];
 }
 
+function getHostileIndexForPool(providedAllLeads?: ChannelLead[]): HostileIndex {
+  if (providedAllLeads) {
+    let idx = providedPoolIndexCache.get(providedAllLeads);
+    if (!idx) {
+      idx = buildHostileIndex(providedAllLeads);
+      providedPoolIndexCache.set(providedAllLeads, idx);
+    }
+    return idx;
+  }
+
+  ensureHostileCacheListeners();
+  if (!cachedStoredHostileIndex) {
+    cachedStoredHostileIndex = buildHostileIndex(readAllStoredLeadsSafe());
+  }
+  return cachedStoredHostileIndex;
+}
+
 export function getHostileSuppressedMatch(
   candidate: Partial<ChannelLead>,
   providedAllLeads?: ChannelLead[]
@@ -247,21 +331,37 @@ export function getHostileSuppressedMatch(
   if (isLeadPermanentlySuppressed(candidate)) {
     return candidate as ChannelLead;
   }
-  const pool = providedAllLeads ?? readAllStoredLeadsSafe();
-  const cand = extractLeadIdentities(candidate);
 
-  for (const existing of pool) {
-    if (!isLeadPermanentlySuppressed(existing)) continue;
-    if (candidate.id && existing.id === candidate.id && candidate.channel === existing.channel) {
-      return existing;
-    }
-    const ex = extractLeadIdentities(existing);
-    if (cand.ig && ex.ig && cand.ig === ex.ig) return existing;
-    if (cand.fb && ex.fb && cand.fb === ex.fb) return existing;
-    if (cand.email && ex.email && cand.email === ex.email) return existing;
-    if (cand.name && ex.name && cand.name === ex.name && cand.name.length >= 4) {
-      if (!cand.city || !ex.city || cand.city === ex.city) {
-        return existing;
+  const index = getHostileIndexForPool(providedAllLeads);
+  if (index.hostileLeads.length === 0) {
+    return null;
+  }
+
+  if (candidate.id && candidate.channel) {
+    const byId = index.idChannelMap.get(`${candidate.channel}::${candidate.id}`);
+    if (byId) return byId;
+  }
+
+  const cand = extractLeadIdentities(candidate);
+  if (cand.ig) {
+    const byIg = index.igMap.get(cand.ig);
+    if (byIg) return byIg;
+  }
+  if (cand.fb) {
+    const byFb = index.fbMap.get(cand.fb);
+    if (byFb) return byFb;
+  }
+  if (cand.email) {
+    const byEmail = index.emailMap.get(cand.email);
+    if (byEmail) return byEmail;
+  }
+  if (cand.name && cand.name.length >= 4) {
+    const bucket = index.nameBuckets.get(cand.name);
+    if (bucket) {
+      for (const entry of bucket) {
+        if (!cand.city || !entry.city || cand.city === entry.city) {
+          return entry.lead;
+        }
       }
     }
   }
@@ -469,6 +569,7 @@ export function propagateHostileAcrossStores(blockedLead: ChannelLead): void {
       });
       if (changed) {
         localStorage.setItem(key, JSON.stringify(updated));
+        invalidateHostileSuppressionCache();
         if (typeof window !== 'undefined') {
           if (key === COMBINED_LEADS_KEY) {
             window.dispatchEvent(
@@ -671,42 +772,8 @@ export function applyMockupTransition(
 }
 
 // ============================================================================
-// SEND GUARDS: D0 SPECIFIC FACT & D8 FRESH SCREENSHOT
+// SEND GUARDS: D8 FRESH SCREENSHOT
 // ============================================================================
-
-export function validateD0SpecificFact(fact?: string | null): {
-  allowed: boolean;
-  reason?: string;
-} {
-  const trimmed = String(fact || '').trim();
-  if (!trimmed) {
-    return {
-      allowed: false,
-      reason: 'Missing D0 Specific Fact — add a verifiable observation before sending D0.',
-    };
-  }
-  if (trimmed.length < 10) {
-    return {
-      allowed: false,
-      reason: 'D0 Specific Fact is too short — include a verifiable detail (metric, item, link, or observation).',
-    };
-  }
-
-  const hasDigit = /\d/.test(trimmed);
-  const hasUrlOrHandle = /(https?:\/\/|www\.|\.[a-z]{2,4}\b|@[a-z0-9._]+)/i.test(trimmed);
-  const hasQuotedPhrase = /"[^"]{3,}"|'[^']{3,}'/.test(trimmed);
-  const wordCount = trimmed.split(/\s+/).filter(Boolean).length;
-  const hasArtifactAnchor = wordCount >= 3 && VERIFIABLE_ARTIFACT_REGEX.test(trimmed);
-
-  if (!hasDigit && !hasUrlOrHandle && !hasQuotedPhrase && !hasArtifactAnchor) {
-    return {
-      allowed: false,
-      reason: 'Needs a verifiable element (e.g., menu item, rating/count, bio link issue, hours, street, or quoted post).',
-    };
-  }
-
-  return { allowed: true };
-}
 
 export function getEffectiveProofCapturedDate(lead: Partial<ChannelLead>): string | null {
   const explicit = toLocalDateString(lead.proof_captured_date);
@@ -1026,6 +1093,9 @@ export function runSalesPipelineMigrationAndSeed(forceSeedCheck = false): {
   if (backstageChanged) {
     localStorage.setItem(BACKSTAGE_LEADS_KEY, JSON.stringify(backstage));
   }
+  if (combinedChanged || igChanged || backstageChanged) {
+    invalidateHostileSuppressionCache();
+  }
 
   return { migratedCount, seeded };
 }
@@ -1058,7 +1128,6 @@ export interface SalesPipelineMetrics {
   medianDaysReplyToMockupRequest: number | null;
   medianDaysRequestToDelivery: number | null;
   medianDaysDeliveryToResponse: number | null;
-  missingD0FactCount: number;
   staleOrMissingProofD8Count: number;
 }
 
@@ -1084,7 +1153,6 @@ export function computeSalesPipelineMetrics(
   const reqToDelivSamples: number[] = [];
   const delivToRespSamples: number[] = [];
 
-  let missingD0FactCount = 0;
   let staleOrMissingProofD8Count = 0;
   let contactedPoolCount = 0;
   let repliedEverCount = 0;
@@ -1159,13 +1227,6 @@ export function computeSalesPipelineMetrics(
       delivToRespSamples.push(getCalendarDaysBetween(latestTouch, delivDate));
     }
 
-    // Uncontacted leads missing valid D0 Specific Fact
-    if (status === 'uncontacted' && !lead.initialSentDate && !lead.dmSent && lead.cadenceStatus !== 'cancelled') {
-      if (!validateD0SpecificFact(lead.D0_Specific_Fact).allowed) {
-        missingD0FactCount++;
-      }
-    }
-
     // Contacted leads with D8 guard failures
     if (status === 'contacted' && (lead.followupCount ?? 0) === 1 && !lead.followup2SentDate) {
       if (!validateD8ProofFreshness(lead, todayStr).allowed) {
@@ -1193,7 +1254,6 @@ export function computeSalesPipelineMetrics(
     medianDaysReplyToMockupRequest: computeMedian(replyToReqSamples),
     medianDaysRequestToDelivery: computeMedian(reqToDelivSamples),
     medianDaysDeliveryToResponse: computeMedian(delivToRespSamples),
-    missingD0FactCount,
     staleOrMissingProofD8Count,
   };
 }
