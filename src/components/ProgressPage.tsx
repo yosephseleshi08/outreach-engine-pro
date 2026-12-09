@@ -4,6 +4,7 @@ import {
   BarChart3,
   Clock,
   ExternalLink,
+  FileText,
   Layers,
   MessageSquare,
   Plus,
@@ -35,6 +36,7 @@ import {
   normalizeLegacyLeadStatus,
   propagateHostileAcrossStores,
 } from '../utils/salesPipeline';
+import { exportProgressMarkdown } from '../utils/progressExport';
 import {
   BulkReplyLoggerModal,
   ManualTouchModal,
@@ -243,6 +245,17 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
     setFeedbackNotice(`Revived ${lead.id} (${lead.name}) into a fresh thread scheduled for ${revived.scheduledDate}.`);
   };
 
+  const handleExportMarkdown = () => {
+    const { filename, activeCount } = exportProgressMarkdown(
+      instagramLeads,
+      combinedLeads,
+      todayStr
+    );
+    setFeedbackNotice(
+      `Exported complete Sales Pipeline Progress report (${filename}) covering ${activeCount} active leads.`
+    );
+  };
+
   return (
     <div className="space-y-6">
       {/* Header & Sub-Navigation */}
@@ -256,52 +269,64 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 p-1 bg-slate-950/70 border border-white/10 rounded-xl overflow-x-auto no-scrollbar shrink-0">
-          {(
-            [
-              {
-                id: 'replies',
-                label: `Replies (${igReplyCount + combinedReplyCount})`,
-                icon: <MessageSquare className="w-3.5 h-3.5" />,
-              },
-              {
-                id: 'mockups',
-                label: `Mockups (${mockupLeads.length})`,
-                icon: <Layers className="w-3.5 h-3.5" />,
-              },
-              {
-                id: 'dashboard',
-                label: 'Dashboard',
-                icon: <BarChart3 className="w-3.5 h-3.5" />,
-              },
-              {
-                id: 'dead_blocked',
-                label: `Dead & Blocked (${
-                  metrics.statusCounts.closed_no_reply +
-                  metrics.statusCounts.rejected +
-                  metrics.statusCounts.hostile
-                })`,
-                icon: <ShieldAlert className="w-3.5 h-3.5" />,
-              },
-            ] as { id: ProgressSubPage; label: string; icon: React.ReactNode }[]
-          ).map((tab) => {
-            const active = subPage === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSubPage(tab.id)}
-                className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer tabular-nums ${
-                  active
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-slate-400 hover:text-white hover:bg-white/5'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-1.5 p-1 bg-slate-950/70 border border-white/10 rounded-xl overflow-x-auto no-scrollbar shrink-0">
+            {(
+              [
+                {
+                  id: 'replies',
+                  label: `Replies (${igReplyCount + combinedReplyCount})`,
+                  icon: <MessageSquare className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'mockups',
+                  label: `Mockups (${mockupLeads.length})`,
+                  icon: <Layers className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'dashboard',
+                  label: 'Dashboard',
+                  icon: <BarChart3 className="w-3.5 h-3.5" />,
+                },
+                {
+                  id: 'dead_blocked',
+                  label: `Dead & Blocked (${
+                    metrics.statusCounts.closed_no_reply +
+                    metrics.statusCounts.rejected +
+                    metrics.statusCounts.hostile
+                  })`,
+                  icon: <ShieldAlert className="w-3.5 h-3.5" />,
+                },
+              ] as { id: ProgressSubPage; label: string; icon: React.ReactNode }[]
+            ).map((tab) => {
+              const active = subPage === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setSubPage(tab.id)}
+                  className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer tabular-nums ${
+                    active
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-400 hover:text-white hover:bg-white/5'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={handleExportMarkdown}
+            title="Export complete Sales Pipeline Progress report as Markdown (.md)"
+            className="px-3.5 py-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-200 hover:text-white text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <FileText className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Export MD</span>
+          </button>
         </div>
       </div>
 
