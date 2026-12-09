@@ -37,7 +37,6 @@ import {
   isLeadSuppressedAcrossChannels,
   normalizeLegacyLeadStatus,
   propagateHostileAcrossStores,
-  validateD8ProofFreshness,
 } from '../../utils/salesPipeline';
 import {
   getLocalTodayStr,
@@ -621,9 +620,6 @@ export function FollowupScheduleSubPage({
               const isToday = targetDate === todayStr;
 
               const copyText = getMessageForCadenceStage(lead, stageNumber);
-              const d8ProofCheck = isDay8 ? validateD8ProofFreshness(lead, todayStr) : null;
-              const isGuardBlocked = Boolean(d8ProofCheck && !d8ProofCheck.allowed);
-              const effectiveDispatchLocked = isDispatchLocked || isGuardBlocked;
 
               return (
                 <div
@@ -783,71 +779,6 @@ export function FollowupScheduleSubPage({
                     </div>
                   )}
 
-                  {/* D8 Stale Screenshot Guard (Stage 8) */}
-                  {isDay8 && d8ProofCheck && (
-                    <div
-                      className={`rounded-xl border p-3 space-y-2 ${
-                        d8ProofCheck.allowed
-                          ? 'border-emerald-500/25 bg-emerald-950/15'
-                          : 'border-rose-500/40 bg-rose-950/20'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-mono font-bold text-slate-200">
-                          D8 Proof Freshness Guard
-                        </span>
-                        <span
-                          className={`text-[11px] font-medium ${
-                            d8ProofCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
-                          }`}
-                        >
-                          {d8ProofCheck.allowed
-                            ? `Fresh (${d8ProofCheck.ageDays}d old)`
-                            : d8ProofCheck.reason}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="date"
-                            value={d8ProofCheck.capturedDate || ''}
-                            onChange={(e) =>
-                              handleUpdateLeadItem({
-                                ...lead,
-                                proof_captured_date: e.target.value || undefined,
-                              })
-                            }
-                            className="flex-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 tabular-nums"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateLeadItem({
-                                ...lead,
-                                proof_captured_date: todayStr,
-                              })
-                            }
-                            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-white font-semibold cursor-pointer"
-                          >
-                            Today
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={lead.proof_text || ''}
-                          onChange={(e) =>
-                            handleUpdateLeadItem({
-                              ...lead,
-                              proof_text: e.target.value || undefined,
-                            })
-                          }
-                          placeholder="Proof summary (no seasonal keywords)"
-                          className="px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500"
-                        />
-                      </div>
-                    </div>
-                  )}
-
                   {/* Amber Sticky Note Box Preview */}
                   {renderQuickNoteBox(lead)}
 
@@ -923,12 +854,12 @@ export function FollowupScheduleSubPage({
                         🚫 Mark Blocked
                       </button>
 
-                      {/* DISPATCH BUTTON: Disabled if warmup locked OR D8 guard fails */}
+                      {/* DISPATCH BUTTON: Disabled if warmup locked */}
                       <button
                         type="button"
-                        disabled={effectiveDispatchLocked}
+                        disabled={isDispatchLocked}
                         onClick={() => {
-                          if (effectiveDispatchLocked) return;
+                          if (isDispatchLocked) return;
                           if (isInitial) {
                             handleUpdateLeadItem(markInitialSent(lead));
                           } else if (isDay4) {
@@ -940,7 +871,7 @@ export function FollowupScheduleSubPage({
                           }
                         }}
                         className={
-                          effectiveDispatchLocked
+                          isDispatchLocked
                             ? 'px-4 py-1.5 rounded-xl bg-slate-800 text-slate-500 border border-slate-700/60 font-bold text-xs flex items-center gap-1.5 cursor-not-allowed opacity-60 shadow-none'
                             : 'px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-indigo-600/30 transition cursor-pointer'
                         }
@@ -949,20 +880,16 @@ export function FollowupScheduleSubPage({
                             ? isWarmedToday
                               ? 'Initial DM is locked today. Unlocks automatically at midnight (00:00) to satisfy previous-day warm-up law'
                               : "Dispatch is locked until this lead is marked as 'warmed' before dispatch day"
-                            : isGuardBlocked
-                            ? d8ProofCheck?.reason
                             : undefined
                         }
                       >
-                        {effectiveDispatchLocked ? (
+                        {isDispatchLocked ? (
                           <>
                             <Lock className="w-3.5 h-3.5 text-amber-500" />
                             <span>
-                              {isDispatchLocked
-                                ? isWarmedToday
-                                  ? '🔒 Locked - Unlocks at Midnight'
-                                  : '🔒 Dispatch Locked'
-                                : '🔒 Proof Guard Active'}
+                              {isWarmedToday
+                                ? '🔒 Locked - Unlocks at Midnight'
+                                : '🔒 Dispatch Locked'}
                             </span>
                           </>
                         ) : (
@@ -1231,7 +1158,6 @@ export function FollowupScheduleSubPage({
               {day8ActionableLeads.map((lead) => {
                 const day8Msg = getMessageForCadenceStage(lead, 8);
                 const fu2Date = lead.followup2Date || addDays(getEffectiveInitialSentDate(lead) || getLeadBaseContactDate(lead), 8);
-                const d8ProofCheck = validateD8ProofFreshness(lead, todayStr);
 
                 return (
                   <div
@@ -1283,68 +1209,6 @@ export function FollowupScheduleSubPage({
                       <p className="text-xs text-slate-300 italic select-all font-sans leading-relaxed">
                         "{day8Msg}"
                       </p>
-                    </div>
-
-                    <div
-                      className={`rounded-xl border p-3 space-y-2 ${
-                        d8ProofCheck.allowed
-                          ? 'border-emerald-500/25 bg-emerald-950/15'
-                          : 'border-rose-500/40 bg-rose-950/20'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="font-mono font-bold text-slate-200">
-                          D8 Proof Freshness Guard
-                        </span>
-                        <span
-                          className={`text-[11px] font-medium ${
-                            d8ProofCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
-                          }`}
-                        >
-                          {d8ProofCheck.allowed
-                            ? `Fresh (${d8ProofCheck.ageDays}d old)`
-                            : d8ProofCheck.reason}
-                        </span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <input
-                            type="date"
-                            value={d8ProofCheck.capturedDate || ''}
-                            onChange={(e) =>
-                              handleUpdateLeadItem({
-                                ...lead,
-                                proof_captured_date: e.target.value || undefined,
-                              })
-                            }
-                            className="flex-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 tabular-nums"
-                          />
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleUpdateLeadItem({
-                                ...lead,
-                                proof_captured_date: todayStr,
-                              })
-                            }
-                            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-white font-semibold cursor-pointer"
-                          >
-                            Today
-                          </button>
-                        </div>
-                        <input
-                          type="text"
-                          value={lead.proof_text || ''}
-                          onChange={(e) =>
-                            handleUpdateLeadItem({
-                              ...lead,
-                              proof_text: e.target.value || undefined,
-                            })
-                          }
-                          placeholder="Proof summary (no seasonal keywords)"
-                          className="px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500"
-                        />
-                      </div>
                     </div>
 
                     {renderQuickNoteBox(lead)}
@@ -1409,17 +1273,11 @@ export function FollowupScheduleSubPage({
 
                         <button
                           type="button"
-                          disabled={!d8ProofCheck.allowed}
                           onClick={() => handleUpdateLeadItem(markFollowupSent(lead, 2))}
-                          title={d8ProofCheck.reason}
-                          className={
-                            !d8ProofCheck.allowed
-                              ? 'px-4 py-1.5 rounded-xl bg-slate-800 text-slate-500 border border-slate-700/60 font-bold text-xs flex items-center gap-1.5 cursor-not-allowed opacity-60'
-                              : 'px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-purple-600/30 transition cursor-pointer'
-                          }
+                          className="px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-purple-600/30 transition cursor-pointer"
                         >
-                          {!d8ProofCheck.allowed ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Check className="w-3.5 h-3.5" />}
-                          <span>{!d8ProofCheck.allowed ? '🔒 Proof Guard Active' : 'Mark Day 8 Sent'}</span>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Mark Day 8 Sent</span>
                         </button>
                       </div>
                     </div>

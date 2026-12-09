@@ -510,7 +510,7 @@ export interface ChannelLead {
   mockup_url?: string;
   response_received?: boolean;
 
-  // Send Guards: D0 Specific Fact & D8 Fresh Screenshot Proof
+  // Legacy optional fields preserved for stored data compatibility
   D0_Specific_Fact?: string;
   proof_captured_date?: string; // YYYY-MM-DD
   proof_text?: string;

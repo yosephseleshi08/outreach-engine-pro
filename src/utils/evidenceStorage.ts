@@ -1,7 +1,6 @@
 import { ChannelLead, EvidenceImage } from '../types';
 import { compressImageFile, base64ToPngBlob } from './imageCompressor';
 import { upscaleImageTo4K } from './imageUpscaler';
-import { getLocalTodayDateString } from './dispatchLog';
 
 export const MAX_EVIDENCE_IMAGES = 3;
 
@@ -154,13 +153,11 @@ export async function addEvidenceImagesToLead(
     return { updatedLead: lead, addedCount: 0, errors };
   }
 
-  const todayStr = getLocalTodayDateString();
   const updatedLead: ChannelLead = {
     ...lead,
     evidenceImages: nextImages,
     hasMockup: nextImages.length > 0,
     mockupUploadedAt: new Date().toISOString(),
-    proof_captured_date: todayStr,
   };
 
   return { updatedLead, addedCount, errors };
@@ -275,7 +272,6 @@ export async function replaceEvidenceImageOnLead(
         evidenceImages: nextImages,
         hasMockup: nextImages.length > 0,
         mockupUploadedAt: new Date().toISOString(),
-        proof_captured_date: getLocalTodayDateString(),
       },
     };
   } catch (err) {

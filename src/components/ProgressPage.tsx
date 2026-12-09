@@ -214,8 +214,8 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
   // SUB-PAGE 3 DATA: DASHBOARD METRICS
   // =========================================================================
   const metrics = useMemo(
-    () => computeSalesPipelineMetrics(allLeads, todayStr),
-    [allLeads, todayStr]
+    () => computeSalesPipelineMetrics(allLeads),
+    [allLeads]
   );
 
   // =========================================================================
@@ -907,12 +907,12 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
             </div>
           </div>
 
-          {/* Row 3: Median Days Metrics + D8 Proof Guard Readiness */}
+          {/* Row 3: Median Days Metrics */}
           <div className="space-y-2.5">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-              Row 3 · Median Velocity (Days) &amp; Proof Guard Readiness
+              Row 3 · Median Velocity (Days)
             </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
               <div className="rounded-xl border border-white/10 bg-slate-900/60 p-4 space-y-1">
                 <span className="text-xs text-slate-400">D0 → Reply</span>
                 <div className="text-2xl font-bold text-white font-mono tabular-nums">
@@ -951,16 +951,6 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
                     : '—'}
                 </div>
                 <p className="text-[11px] text-slate-500">Median calendar days</p>
-              </div>
-
-              <div className="rounded-xl border border-amber-500/35 bg-amber-950/20 p-4 space-y-1">
-                <span className="text-xs font-semibold text-amber-300">D8 Stale Proof</span>
-                <div className="text-2xl font-bold text-white font-mono tabular-nums">
-                  {metrics.staleOrMissingProofD8Count}
-                </div>
-                <p className="text-[11px] text-amber-200/80 font-mono tabular-nums">
-                  Contacted leads needing fresh ≤7d D8 proof
-                </p>
               </div>
             </div>
           </div>

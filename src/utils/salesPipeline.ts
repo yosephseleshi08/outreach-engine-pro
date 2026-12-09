@@ -64,9 +64,6 @@ export const TERMINAL_STATUSES = new Set<CadenceLeadStatus>([
 
 const VALID_STATUS_SET = new Set<string>(ALL_CADENCE_LEAD_STATUSES);
 
-const SEASONAL_KEYWORDS_REGEX =
-  /\b(thanksgiving|black\s*friday|cyber\s*monday|christmas|xmas|holiday\s*special|holiday\s*menu|holiday\s*hours|halloween|new\s*year'?s?|valentine'?s?|easter|hanukkah|kwanzaa|st\.?\s*patrick'?s?|cinco\s*de\s*mayo|super\s*bowl|pumpkin\s*spice|mother'?s\s*day|father'?s\s*day|memorial\s*day|labor\s*day|independence\s*day|4th\s*of\s*july|winter\s*special|summer\s*special|spring\s*special|fall\s*special)\b/i;
-
 /**
  * Maps legacy leadStatus values to the 10-state Sales Pipeline model without wiping any send dates.
  */
@@ -772,91 +769,6 @@ export function applyMockupTransition(
 }
 
 // ============================================================================
-// SEND GUARDS: D8 FRESH SCREENSHOT
-// ============================================================================
-
-export function getEffectiveProofCapturedDate(lead: Partial<ChannelLead>): string | null {
-  const explicit = toLocalDateString(lead.proof_captured_date);
-  if (explicit) return explicit;
-  if (Array.isArray(lead.evidenceImages) && lead.evidenceImages.length > 0) {
-    const dates = lead.evidenceImages
-      .map((img) => toLocalDateString(img.uploadedAt))
-      .filter(Boolean) as string[];
-    if (dates.length > 0) {
-      return dates.sort().reverse()[0];
-    }
-  }
-  return toLocalDateString(lead.mockupUploadedAt) || null;
-}
-
-export function findSeasonalProofKeyword(lead: Partial<ChannelLead>): string | null {
-  const textSources = [
-    lead.proof_text,
-    ...(Array.isArray(lead.evidenceImages) ? lead.evidenceImages.map((img) => img.fileName) : []),
-    lead.mockupFileName,
-  ]
-    .filter((v): v is string => typeof v === 'string' && v.trim().length > 0)
-    .join(' ');
-
-  if (!textSources) return null;
-  const match = textSources.match(SEASONAL_KEYWORDS_REGEX);
-  return match ? match[0] : null;
-}
-
-export function validateD8ProofFreshness(
-  lead: Partial<ChannelLead>,
-  todayStr = getLocalTodayDateString()
-): {
-  allowed: boolean;
-  reason?: string;
-  ageDays: number | null;
-  capturedDate: string | null;
-  seasonalMatch: string | null;
-} {
-  const capturedDate = getEffectiveProofCapturedDate(lead);
-  const seasonalMatch = findSeasonalProofKeyword(lead);
-
-  if (seasonalMatch) {
-    const ageDays = capturedDate ? getCalendarDaysBetween(todayStr, capturedDate) : null;
-    return {
-      allowed: false,
-      reason: `Proof text contains seasonal keyword "${seasonalMatch}" — refresh screenshot & proof text before D8.`,
-      ageDays,
-      capturedDate,
-      seasonalMatch,
-    };
-  }
-
-  if (!capturedDate) {
-    return {
-      allowed: false,
-      reason: 'Missing proof_captured_date — verify or upload screenshot captured within 7 days.',
-      ageDays: null,
-      capturedDate: null,
-      seasonalMatch: null,
-    };
-  }
-
-  const ageDays = getCalendarDaysBetween(todayStr, capturedDate);
-  if (ageDays > 7) {
-    return {
-      allowed: false,
-      reason: `Stale proof screenshot (${ageDays} days old from ${capturedDate}) — must be ≤ 7 days old.`,
-      ageDays,
-      capturedDate,
-      seasonalMatch: null,
-    };
-  }
-
-  return {
-    allowed: true,
-    ageDays: Math.max(0, ageDays),
-    capturedDate,
-    seasonalMatch: null,
-  };
-}
-
-// ============================================================================
 // ONE-TIME MIGRATION & FIRST-RUN SEED (IG-50 & CM-12)
 // ============================================================================
 
@@ -907,15 +819,6 @@ export function migrateSingleLeadForSalesPipeline(lead: ChannelLead): {
     next.permanent_suppression = true;
     next.cadenceStatus = 'cancelled';
     changed = true;
-  }
-
-  // Default proof_captured_date from evidence upload if missing
-  if (!next.proof_captured_date) {
-    const inferredProofDate = getEffectiveProofCapturedDate(next);
-    if (inferredProofDate) {
-      next.proof_captured_date = inferredProofDate;
-      changed = true;
-    }
   }
 
   return { lead: next, changed };
@@ -1128,12 +1031,10 @@ export interface SalesPipelineMetrics {
   medianDaysReplyToMockupRequest: number | null;
   medianDaysRequestToDelivery: number | null;
   medianDaysDeliveryToResponse: number | null;
-  staleOrMissingProofD8Count: number;
 }
 
 export function computeSalesPipelineMetrics(
-  allLeads: ChannelLead[],
-  todayStr = getLocalTodayDateString()
+  allLeads: ChannelLead[]
 ): SalesPipelineMetrics {
   const statusCounts: Record<CadenceLeadStatus, number> = {
     uncontacted: 0,
@@ -1153,7 +1054,6 @@ export function computeSalesPipelineMetrics(
   const reqToDelivSamples: number[] = [];
   const delivToRespSamples: number[] = [];
 
-  let staleOrMissingProofD8Count = 0;
   let contactedPoolCount = 0;
   let repliedEverCount = 0;
   let mockupRequestedEverCount = 0;
@@ -1226,13 +1126,6 @@ export function computeSalesPipelineMetrics(
     if (delivDate && lead.response_received && latestTouch && latestTouch >= delivDate) {
       delivToRespSamples.push(getCalendarDaysBetween(latestTouch, delivDate));
     }
-
-    // Contacted leads with D8 guard failures
-    if (status === 'contacted' && (lead.followupCount ?? 0) === 1 && !lead.followup2SentDate) {
-      if (!validateD8ProofFreshness(lead, todayStr).allowed) {
-        staleOrMissingProofD8Count++;
-      }
-    }
   }
 
   const pct = (num: number, den: number) =>
@@ -1254,6 +1147,5 @@ export function computeSalesPipelineMetrics(
     medianDaysReplyToMockupRequest: computeMedian(replyToReqSamples),
     medianDaysRequestToDelivery: computeMedian(reqToDelivSamples),
     medianDaysDeliveryToResponse: computeMedian(delivToRespSamples),
-    staleOrMissingProofD8Count,
   };
 }

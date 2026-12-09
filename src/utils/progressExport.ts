@@ -12,7 +12,6 @@ import {
   computeSalesPipelineMetrics,
   getClosedReferenceDate,
   getEffectiveMockupState,
-  getEffectiveProofCapturedDate,
   getReplyReminder,
   getReviveEligibility,
   getSortedManualTouches,
@@ -20,7 +19,6 @@ import {
   isProtectedPostReplyStatus,
   isTerminalLeadStatus,
   normalizeLegacyLeadStatus,
-  validateD8ProofFreshness,
 } from './salesPipeline';
 
 const MOCKUP_COLUMNS: { id: MockupPipelineState; label: string }[] = [
@@ -159,11 +157,6 @@ function renderReplyLeadDetail(lead: ChannelLead, todayStr: string): string {
 
   if (lead.D0_Specific_Fact) {
     lines.push(`- **D0 Specific Fact:** ${lead.D0_Specific_Fact}`);
-  }
-  if (lead.proof_captured_date || lead.proof_text) {
-    lines.push(
-      `- **Proof Info:** Captured: ${cleanDate(getEffectiveProofCapturedDate(lead))}${lead.proof_text ? ` · Proof Text: ${lead.proof_text}` : ''}`
-    );
   }
   if (lead.revive_thread_count || lead.revived_at) {
     lines.push(
@@ -312,7 +305,7 @@ export function generateProgressMarkdown({
   const activeCombinedLeads = combinedLeads.filter((l) => !l.isArchived);
   const allActiveLeads = [...activeIgLeads, ...activeCombinedLeads];
 
-  const metrics = computeSalesPipelineMetrics(allActiveLeads, todayStr);
+  const metrics = computeSalesPipelineMetrics(allActiveLeads);
 
   // Replied leads (sorted identically to ProgressPage.tsx)
   const sortReplies = (pool: ChannelLead[]) =>
@@ -338,16 +331,6 @@ export function generateProgressMarkdown({
     .filter((l) => {
       const status = normalizeLegacyLeadStatus(l.leadStatus, l);
       return isTerminalLeadStatus(status) || isLeadPermanentlySuppressed(l);
-    })
-    .sort((a, b) => (a.numericId ?? 99999) - (b.numericId ?? 99999));
-
-  // D8 Stale Proof failing leads (exact match with computeSalesPipelineMetrics)
-  const staleD8Leads = allActiveLeads
-    .filter((lead) => {
-      const status = normalizeLegacyLeadStatus(lead.leadStatus, lead);
-      if (status !== 'contacted') return false;
-      if ((lead.followupCount ?? 0) !== 1 || lead.followup2SentDate) return false;
-      return !validateD8ProofFreshness(lead, todayStr).allowed;
     })
     .sort((a, b) => (a.numericId ?? 99999) - (b.numericId ?? 99999));
 
@@ -434,7 +417,7 @@ export function generateProgressMarkdown({
     `| Delivery Rate | ${metrics.deliveryRate}% | ${metrics.mockupDeliveredCount} delivered / ${metrics.mockupRequestedCount} requested |`,
     `| Close Rate | ${metrics.closeRate}% | ${metrics.clientCount} clients / ${metrics.contactedPoolCount} contacted |`,
     '',
-    '### Row 3 · Median Velocity (Days) & Proof Guard Readiness',
+    '### Row 3 · Median Velocity (Days)',
     '',
     '| Metric | Value | Notes |',
     '| --- | ---: | --- |',
@@ -442,24 +425,7 @@ export function generateProgressMarkdown({
     `| Reply → Requested | ${metrics.medianDaysReplyToMockupRequest !== null ? `${metrics.medianDaysReplyToMockupRequest}d` : '—'} | Median calendar days |`,
     `| Requested → Delivered | ${metrics.medianDaysRequestToDelivery !== null ? `${metrics.medianDaysRequestToDelivery}d` : '—'} | Median calendar days |`,
     `| Delivered → Response | ${metrics.medianDaysDeliveryToResponse !== null ? `${metrics.medianDaysDeliveryToResponse}d` : '—'} | Median calendar days |`,
-    `| D8 Stale Proof | ${metrics.staleOrMissingProofD8Count} | Contacted leads needing fresh ≤7d D8 proof |`,
   ];
-
-  if (staleD8Leads.length > 0) {
-    dashboardLines.push(
-      '',
-      '#### Contacted Leads Failing D8 Proof Freshness Check',
-      '',
-      '| ID | Channel | Name | Proof Captured Date | Age (Days) | Seasonal Match | Guard Reason |',
-      '| --- | --- | --- | --- | ---: | --- | --- |'
-    );
-    staleD8Leads.forEach((lead) => {
-      const check = validateD8ProofFreshness(lead, todayStr);
-      dashboardLines.push(
-        `| ${escapeTableCell(lead.id)} | ${escapeTableCell(lead.channel)} | ${escapeTableCell(lead.name)} | ${escapeTableCell(check.capturedDate)} | ${check.ageDays !== null ? check.ageDays : '—'} | ${escapeTableCell(check.seasonalMatch)} | ${escapeTableCell(check.reason)} |`
-      );
-    });
-  }
 
   sections.push(dashboardLines.join('\n'));
 
@@ -573,12 +539,12 @@ export function generateProgressMarkdown({
     activeIndexLines.push('_No leads currently in active contacted cadence._');
   } else {
     activeIndexLines.push(
-      '| ID | Channel | Name | Scheduled | D0 Sent | D4 Sent | D8 Sent | D14 Sent | Followups | Seen | D8 Proof Date | Quick Note |',
-      '| --- | --- | --- | --- | --- | --- | --- | --- | ---: | --- | --- | --- |'
+      '| ID | Channel | Name | Scheduled | D0 Sent | D4 Sent | D8 Sent | D14 Sent | Followups | Seen | Quick Note |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- | ---: | --- | --- |'
     );
     contactedLeads.forEach((lead) => {
       activeIndexLines.push(
-        `| ${escapeTableCell(lead.id)} | ${escapeTableCell(lead.channel)} | ${escapeTableCell(lead.name)} | ${escapeTableCell(cleanDate(lead.scheduledDate))} | ${escapeTableCell(cleanDate(lead.initialSentDate || lead.dmSentAt))} | ${escapeTableCell(cleanDate(lead.followup1SentDate))} | ${escapeTableCell(cleanDate(lead.followup2SentDate))} | ${escapeTableCell(cleanDate(lead.followup3SentDate))} | ${lead.followupCount ?? 0} | ${lead.isSeen ? 'Yes' : 'No'} | ${escapeTableCell(getEffectiveProofCapturedDate(lead))} | ${escapeTableCell(lead.quickNote)} |`
+        `| ${escapeTableCell(lead.id)} | ${escapeTableCell(lead.channel)} | ${escapeTableCell(lead.name)} | ${escapeTableCell(cleanDate(lead.scheduledDate))} | ${escapeTableCell(cleanDate(lead.initialSentDate || lead.dmSentAt))} | ${escapeTableCell(cleanDate(lead.followup1SentDate))} | ${escapeTableCell(cleanDate(lead.followup2SentDate))} | ${escapeTableCell(cleanDate(lead.followup3SentDate))} | ${lead.followupCount ?? 0} | ${lead.isSeen ? 'Yes' : 'No'} | ${escapeTableCell(lead.quickNote)} |`
       );
     });
   }
