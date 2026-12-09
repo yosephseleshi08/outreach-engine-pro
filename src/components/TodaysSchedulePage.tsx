@@ -27,13 +27,23 @@ import {
   Timer,
   Bell,
   Zap,
+  MessageSquare,
 } from 'lucide-react';
 import { ChannelLead, MultiChannelType } from '../types';
 import { QuickNoteModal } from './QuickNoteModal';
 import { SundayPrepView } from './SundayPrepView';
 import { TestLinkButton } from './TestLinkButton';
 import { EvidenceViewerModal } from './EvidenceViewerModal';
+import { ReplyLoggerModal } from './ReplyLoggerModal';
 import { getLeadEvidenceCount } from '../utils/evidenceStorage';
+import {
+  applyMarkBlockedHostile,
+  isLeadOutOfAutomatedSequence,
+  isLeadSuppressedAcrossChannels,
+  propagateHostileAcrossStores,
+  validateD0SpecificFact,
+  validateD8ProofFreshness,
+} from '../utils/salesPipeline';
 import {
   recordTodayCompletion,
   calculateDailyExecutionScore,
@@ -122,6 +132,8 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [noteModalLead, setNoteModalLead] = useState<ChannelLead | null>(null);
   const [evidenceModalLead, setEvidenceModalLead] = useState<ChannelLead | null>(null);
+  const [replyModalLead, setReplyModalLead] = useState<ChannelLead | null>(null);
+  const [guardNotice, setGuardNotice] = useState<string | null>(null);
   const [showFrozenOverride, setShowFrozenOverride] = useState(false);
 
   // Dedicated Modal State for Requirement 2
@@ -451,7 +463,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   // Same-day warm-up or un-warmed leads cannot be dispatched today.
   const newOutreachDueToday = sortLeadsByWavePriority(
     allLeads.filter((l) => {
-      if (l.isCompleted || l.isArchived || l.cadenceStatus === 'cancelled') return false;
+      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
+        return false;
+      }
       if (isLeadDismissedToday(l)) return false;
       if (resolveLeadCadenceStep(l, todayStr).stageNumber !== 0) return false;
       if (!l.scheduledDate) return false;
@@ -466,13 +480,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   // 3. Follow-Ups Due Today (advances automatically past skipped days)
   const followupsDueToday = sortLeadsByWavePriority(
     allLeads.filter((l) => {
-      if (
-        l.isCompleted ||
-        l.isArchived ||
-        l.cadenceStatus === 'cancelled' ||
-        l.leadStatus === 'replied' ||
-        l.leadStatus === 'completed'
-      ) {
+      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
         return false;
       }
       if (isLeadDismissedToday(l)) return false;
@@ -510,7 +518,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   // Warm-Up Queue strictly strips time from scheduledDate and compares against tomorrowStr
   const warmUpToday = useMemo(() => {
     return allLeads.filter((lead) => {
-      if (lead.isArchived || lead.cadenceStatus === 'cancelled') return false;
+      if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead, allLeads) || lead.isArchived) {
+        return false;
+      }
       const cleanScheduledDate =
         typeof lead.scheduledDate === 'string'
           ? lead.scheduledDate.split('T')[0].trim()
@@ -527,7 +537,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
 
   const warmupCompletedCount = useMemo(() => {
     return allLeads.filter((lead) => {
-      if (lead.isArchived || lead.cadenceStatus === 'cancelled') return false;
+      if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead, allLeads) || lead.isArchived) {
+        return false;
+      }
       if (isEmailOnlyLead(lead)) return false;
       const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
       return cleanScheduledDate === tomorrowStr && lead.warmupStatus === 'warmed';
@@ -606,13 +618,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   // - Unsent Day 0 leads: only if scheduled today (or overdue for email-only leads); never pull tomorrow's warmups
   // - Sent leads: ONLY if on exact Day 4, 8, or 14 from initialSentDate (stays hidden on all other days)
   const isStrictDispatchQueueEligible = (lead: ChannelLead, allowOverdueInitialEmail: boolean): boolean => {
-    if (
-      lead.isCompleted ||
-      lead.isArchived ||
-      lead.cadenceStatus === 'cancelled' ||
-      lead.leadStatus === 'replied' ||
-      lead.leadStatus === 'completed'
-    ) {
+    if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead, allLeads) || lead.isArchived) {
       return false;
     }
     if (isLeadDismissedToday(lead)) return false;
@@ -697,28 +703,54 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   const combinedInitialDue = combinedQueueSummary.initialDue;
   const combinedFollowupsDue = combinedQueueSummary.followupsDue;
 
-  // Eligible leads ready for native bulk scheduling (respecting Previous-Day Warm-Up Law & Channel Isolation)
+  const getDispatchGuardResult = (
+    lead: ChannelLead,
+    stageNumber: 0 | 4 | 8 | 14 | null
+  ): { allowed: boolean; reason?: string } => {
+    if (stageNumber === 0) {
+      return validateD0SpecificFact(lead.D0_Specific_Fact);
+    }
+    if (stageNumber === 8) {
+      return validateD8ProofFreshness(lead, todayStr);
+    }
+    return { allowed: true };
+  };
+
+  // Eligible leads ready for native bulk scheduling (respecting Previous-Day Warm-Up Law, Channel Isolation, & D0/D8 Guards)
   const eligibleIgScheduledLeads = useMemo(() => {
     return todayIgLeads.filter((lead) => {
       if (lead.channel !== 'instagram') return false;
-      const isStage0 = resolveLeadCadenceStep(lead, todayStr).stageNumber === 0;
+      const resolved = resolveLeadCadenceStep(lead, todayStr);
+      const isStage0 = resolved.stageNumber === 0;
       const lockedByWarmup = isStage0 && !isLeadWarmedBeforeToday(lead, todayStr);
-      return !lockedByWarmup;
+      if (lockedByWarmup) return false;
+      return getDispatchGuardResult(lead, resolved.stageNumber).allowed;
     });
   }, [todayIgLeads, todayStr, warmupOverrideActive]);
 
   const eligibleCombinedScheduledLeads = useMemo(() => {
     return todayCombinedLeads.filter((lead) => {
       if (lead.channel !== 'combined') return false;
-      const isStage0 = resolveLeadCadenceStep(lead, todayStr).stageNumber === 0;
+      const resolved = resolveLeadCadenceStep(lead, todayStr);
+      const isStage0 = resolved.stageNumber === 0;
       const isFbLead = !isEmailOnlyLead(lead);
       const lockedByWarmup = isFbLead && isStage0 && !isLeadWarmedBeforeToday(lead, todayStr);
-      return !lockedByWarmup;
+      if (lockedByWarmup) return false;
+      return getDispatchGuardResult(lead, resolved.stageNumber).allowed;
     });
   }, [todayCombinedLeads, todayStr, warmupOverrideActive]);
 
   // Requirement 5: "Mark as Sent" with 12-Minute Spaced Out Cooldown (Manual live sends only)
   const handleMarkLeadSentWithCooldown = (lead: ChannelLead, stepNumber: 0 | 1 | 2 | 3 = 0) => {
+    const stageForStep: 0 | 4 | 8 | 14 =
+      stepNumber === 0 ? 0 : stepNumber === 1 ? 4 : stepNumber === 2 ? 8 : 14;
+    const guard = getDispatchGuardResult(lead, stageForStep);
+    if (!guard.allowed) {
+      setGuardNotice(guard.reason || 'Dispatch blocked by safety guard.');
+      playNotificationChime();
+      return;
+    }
+
     const channelKey = lead.channel === 'instagram' ? 'instagram' : 'combined';
     const currentCooldown = getChannelCooldownRemaining(channelKey);
 
@@ -727,6 +759,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
       return;
     }
 
+    setGuardNotice(null);
     let updated: ChannelLead;
     if (stepNumber === 0) {
       updated = markInitialSent(lead, todayStr);
@@ -747,6 +780,16 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
 
   // Requirement 1 & 3: "✅ Scheduled" single lead handler (Bypasses 12-minute lock completely)
   const handleScheduleLeadNoLock = (lead: ChannelLead, stepNumber: 0 | 1 | 2 | 3 = 0) => {
+    const stageForStep: 0 | 4 | 8 | 14 =
+      stepNumber === 0 ? 0 : stepNumber === 1 ? 4 : stepNumber === 2 ? 8 : 14;
+    const guard = getDispatchGuardResult(lead, stageForStep);
+    if (!guard.allowed) {
+      setGuardNotice(guard.reason || 'Dispatch blocked by safety guard.');
+      playNotificationChime();
+      return;
+    }
+
+    setGuardNotice(null);
     const updated =
       stepNumber === 0
         ? markInitialSent(lead, todayStr)
@@ -1871,6 +1914,22 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
               </div>
             )}
 
+            {guardNotice && (
+              <div className="p-3 rounded-2xl border border-rose-500/40 bg-rose-950/50 text-rose-100 flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="font-semibold">{guardNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGuardNotice(null)}
+                  className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Anti-Spam Cooldown Active Notice */}
             {igCooldownMs > 0 && (
               <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-mono flex items-center justify-between gap-3 shadow-lg animate-in fade-in">
@@ -1942,6 +2001,11 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                   const isWarmedToday = isLeadWarmedToday(lead, todayStr);
                   const isLockedByWarmup = !isWarmedBeforeToday && stageNumber === 0;
                   const isLockedByTimer = igCooldownMs > 0;
+                  const d0FactCheck = stageNumber === 0 ? validateD0SpecificFact(lead.D0_Specific_Fact) : null;
+                  const d8ProofCheck = stageNumber === 8 ? validateD8ProofFreshness(lead, todayStr) : null;
+                  const isGuardBlocked = Boolean(
+                    (d0FactCheck && !d0FactCheck.allowed) || (d8ProofCheck && !d8ProofCheck.allowed)
+                  );
 
                   const stepBadgeStyle =
                     stageNumber === 0
@@ -2031,9 +2095,110 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                         </p>
                       </div>
 
+                      {/* D0 Specific Fact Guard (IG Stage 0) */}
+                      {stageNumber === 0 && d0FactCheck && (
+                        <div
+                          className={`p-3 rounded-xl border space-y-2 ${
+                            d0FactCheck.allowed
+                              ? 'border-emerald-500/25 bg-emerald-950/15'
+                              : 'border-rose-500/40 bg-rose-950/20'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-200">
+                              D0 Specific Fact Guard
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium ${
+                                d0FactCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {d0FactCheck.allowed ? 'Verified fact ready' : d0FactCheck.reason}
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            value={lead.D0_Specific_Fact || ''}
+                            onChange={(e) =>
+                              handleUpdateLead({
+                                ...lead,
+                                D0_Specific_Fact: e.target.value,
+                              })
+                            }
+                            placeholder="e.g. Linktree menu PDF in bio takes 3 taps on mobile"
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-pink-500"
+                          />
+                        </div>
+                      )}
+
+                      {/* D8 Stale Screenshot Guard (IG Stage 8) */}
+                      {stageNumber === 8 && d8ProofCheck && (
+                        <div
+                          className={`p-3 rounded-xl border space-y-2 ${
+                            d8ProofCheck.allowed
+                              ? 'border-emerald-500/25 bg-emerald-950/15'
+                              : 'border-rose-500/40 bg-rose-950/20'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-200">
+                              D8 Proof Freshness Guard
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium ${
+                                d8ProofCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {d8ProofCheck.allowed
+                                ? `Fresh (${d8ProofCheck.ageDays}d old)`
+                                : d8ProofCheck.reason}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="date"
+                                value={d8ProofCheck.capturedDate || ''}
+                                onChange={(e) =>
+                                  handleUpdateLead({
+                                    ...lead,
+                                    proof_captured_date: e.target.value || undefined,
+                                  })
+                                }
+                                className="flex-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateLead({
+                                    ...lead,
+                                    proof_captured_date: todayStr,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-white font-semibold cursor-pointer"
+                              >
+                                Today
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={lead.proof_text || ''}
+                              onChange={(e) =>
+                                handleUpdateLead({
+                                  ...lead,
+                                  proof_text: e.target.value || undefined,
+                                })
+                              }
+                              placeholder="Proof summary (no seasonal keywords)"
+                              className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 placeholder-slate-500"
+                            />
+                          </div>
+                        </div>
+                      )}
+
                       {/* Action Bar */}
-                      <div className="flex items-center justify-between pt-1">
-                        <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <button
                             type="button"
                             onClick={() => handleUpdateLead(toggleLeadSeen(lead))}
@@ -2053,6 +2218,28 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                           >
                             <StickyNote className="w-3.5 h-3.5 text-amber-400" />
                             <span>{lead.quickNote ? 'Edit Note' : 'Add Note'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setReplyModalLead(lead)}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Log Reply</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const blocked = applyMarkBlockedHostile(lead);
+                              handleUpdateLead(blocked);
+                              propagateHostileAcrossStores(blocked);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer"
+                            title="Permanently suppress as hostile across both channels"
+                          >
+                            🚫 Mark Blocked
                           </button>
 
                           {stageNumber === 8 && (
@@ -2089,6 +2276,16 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                               <span>{isWarmedToday ? '🔒 Locked - Unlocks at Midnight' : '🔒 Day-Before Warm-Up Required'}</span>
                             </button>
                           </div>
+                        ) : isGuardBlocked ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="px-4 py-2 rounded-xl bg-slate-800 border border-rose-500/30 text-rose-300 text-xs font-mono font-bold flex items-center gap-2 cursor-not-allowed opacity-85"
+                            title={d0FactCheck?.reason || d8ProofCheck?.reason}
+                          >
+                            <Lock className="w-3.5 h-3.5 text-rose-400" />
+                            <span>{stageNumber === 0 ? '🔒 Missing D0 Fact' : '🔒 D8 Proof Guard Active'}</span>
+                          </button>
                         ) : (
                           <div className="flex items-center gap-2 flex-wrap justify-end">
                             {/* ✅ Scheduled Button (Bypasses 12-min cooldown completely) */}
@@ -2193,6 +2390,22 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
               </div>
             )}
 
+            {guardNotice && (
+              <div className="p-3 rounded-2xl border border-rose-500/40 bg-rose-950/50 text-rose-100 flex items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span className="font-semibold">{guardNotice}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGuardNotice(null)}
+                  className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
             {/* Anti-Spam Cooldown Active Notice */}
             {combinedCooldownMs > 0 && (
               <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-mono flex items-center justify-between gap-3 shadow-lg animate-in fade-in">
@@ -2265,6 +2478,11 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                   const isWarmedToday = isLeadWarmedToday(lead, todayStr);
                   const isLockedByWarmup = isFbLead && !isWarmedBeforeToday && stageNumber === 0;
                   const isLockedByTimer = combinedCooldownMs > 0;
+                  const d0FactCheck = stageNumber === 0 ? validateD0SpecificFact(lead.D0_Specific_Fact) : null;
+                  const d8ProofCheck = stageNumber === 8 ? validateD8ProofFreshness(lead, todayStr) : null;
+                  const isGuardBlocked = Boolean(
+                    (d0FactCheck && !d0FactCheck.allowed) || (d8ProofCheck && !d8ProofCheck.allowed)
+                  );
 
                   const stepBadgeStyle =
                     stageNumber === 0
@@ -2362,9 +2580,110 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                         </p>
                       </div>
 
+                      {/* D0 Specific Fact Guard (Combined Stage 0) */}
+                      {stageNumber === 0 && d0FactCheck && (
+                        <div
+                          className={`p-3 rounded-xl border space-y-2 ${
+                            d0FactCheck.allowed
+                              ? 'border-emerald-500/25 bg-emerald-950/15'
+                              : 'border-rose-500/40 bg-rose-950/20'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-200">
+                              D0 Specific Fact Guard
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium ${
+                                d0FactCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {d0FactCheck.allowed ? 'Verified fact ready' : d0FactCheck.reason}
+                            </span>
+                          </div>
+                          <input
+                            type="text"
+                            value={lead.D0_Specific_Fact || ''}
+                            onChange={(e) =>
+                              handleUpdateLead({
+                                ...lead,
+                                D0_Specific_Fact: e.target.value,
+                              })
+                            }
+                            placeholder="e.g. Ordering link on website takes 4 clicks or menu is image PDF"
+                            className="w-full px-3 py-1.5 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                          />
+                        </div>
+                      )}
+
+                      {/* D8 Stale Screenshot Guard (Combined Stage 8) */}
+                      {stageNumber === 8 && d8ProofCheck && (
+                        <div
+                          className={`p-3 rounded-xl border space-y-2 ${
+                            d8ProofCheck.allowed
+                              ? 'border-emerald-500/25 bg-emerald-950/15'
+                              : 'border-rose-500/40 bg-rose-950/20'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="font-mono font-bold text-slate-200">
+                              D8 Proof Freshness Guard
+                            </span>
+                            <span
+                              className={`text-[11px] font-medium ${
+                                d8ProofCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
+                              }`}
+                            >
+                              {d8ProofCheck.allowed
+                                ? `Fresh (${d8ProofCheck.ageDays}d old)`
+                                : d8ProofCheck.reason}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="date"
+                                value={d8ProofCheck.capturedDate || ''}
+                                onChange={(e) =>
+                                  handleUpdateLead({
+                                    ...lead,
+                                    proof_captured_date: e.target.value || undefined,
+                                  })
+                                }
+                                className="flex-1 px-2.5 py-1 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 tabular-nums"
+                              />
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleUpdateLead({
+                                    ...lead,
+                                    proof_captured_date: todayStr,
+                                  })
+                                }
+                                className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-white font-semibold cursor-pointer"
+                              >
+                                Today
+                              </button>
+                            </div>
+                            <input
+                              type="text"
+                              value={lead.proof_text || ''}
+                              onChange={(e) =>
+                                handleUpdateLead({
+                                  ...lead,
+                                  proof_text: e.target.value || undefined,
+                                })
+                              }
+                              placeholder="Proof summary (no seasonal keywords)"
+                              className="px-2.5 py-1 rounded-lg bg-slate-900 border border-white/10 text-xs text-slate-100 placeholder-slate-500"
+                            />
+                          </div>
+                        </div>
+                      )}
+
                       {/* Action Bar */}
-                      <div className="flex items-center justify-between pt-1">
-                        <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <button
                             type="button"
                             onClick={() => handleUpdateLead(toggleLeadSeen(lead))}
@@ -2384,6 +2703,28 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                           >
                             <StickyNote className="w-3.5 h-3.5 text-amber-400" />
                             <span>{lead.quickNote ? 'Edit Note' : 'Add Note'}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setReplyModalLead(lead)}
+                            className="px-3 py-1.5 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Log Reply</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const blocked = applyMarkBlockedHostile(lead);
+                              handleUpdateLead(blocked);
+                              propagateHostileAcrossStores(blocked);
+                            }}
+                            className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer"
+                            title="Permanently suppress as hostile across both channels"
+                          >
+                            🚫 Mark Blocked
                           </button>
 
                           {stageNumber === 8 && (
@@ -2420,6 +2761,16 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                               <span>{isWarmedToday ? '🔒 Locked - Unlocks at Midnight' : '🔒 FB Day-Before Warm-Up Required'}</span>
                             </button>
                           </div>
+                        ) : isGuardBlocked ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="px-4 py-2 rounded-xl bg-slate-800 border border-rose-500/30 text-rose-300 text-xs font-mono font-bold flex items-center gap-2 cursor-not-allowed opacity-85"
+                            title={d0FactCheck?.reason || d8ProofCheck?.reason}
+                          >
+                            <Lock className="w-3.5 h-3.5 text-rose-400" />
+                            <span>{stageNumber === 0 ? '🔒 Missing D0 Fact' : '🔒 D8 Proof Guard Active'}</span>
+                          </button>
                         ) : (
                           <div className="flex items-center gap-2 flex-wrap justify-end">
                             {/* ✅ Scheduled Button (Bypasses 12-min cooldown completely) */}
@@ -2740,6 +3091,20 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
         onUpdateLead={(updated) => {
           setEvidenceModalLead(updated);
           handleUpdateLead(updated);
+        }}
+      />
+
+      {/* Reply Logger Modal */}
+      <ReplyLoggerModal
+        isOpen={Boolean(replyModalLead)}
+        lead={replyModalLead}
+        onClose={() => setReplyModalLead(null)}
+        onSave={(updated) => {
+          handleUpdateLead(updated);
+          if (updated.leadStatus === 'hostile') {
+            propagateHostileAcrossStores(updated);
+          }
+          setReplyModalLead(null);
         }}
       />
     </div>

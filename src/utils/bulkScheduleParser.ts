@@ -632,10 +632,20 @@ export function applyExactScheduleDatesToLead(
 
   // Past Day 0 -> already sent/dispatched in sequence, preserve exact followup1Date/2Date/3Date
   if (day0 < todayStr) {
+    const isProtectedOrTerminal =
+      lead.leadStatus === 'replied' ||
+      lead.leadStatus === 'mockup_requested' ||
+      lead.leadStatus === 'mockup_building' ||
+      lead.leadStatus === 'mockup_delivered' ||
+      lead.leadStatus === 'client' ||
+      lead.leadStatus === 'closed_no_reply' ||
+      lead.leadStatus === 'rejected' ||
+      lead.leadStatus === 'hostile' ||
+      Boolean(lead.permanent_suppression);
+
     const preservedCompleted =
       lead.cadenceStatus === 'completed' ||
-      lead.leadStatus === 'replied' ||
-      lead.leadStatus === 'completed' ||
+      isProtectedOrTerminal ||
       lead.isCompleted;
 
     return {
@@ -646,14 +656,9 @@ export function applyExactScheduleDatesToLead(
       dispatchedAt: lead.dispatchedAt || `${day0}T12:00:00`,
       dmSentAt: lead.dmSentAt || `${day0}T12:00:00`,
       status: 'dispatched',
-      leadStatus:
-        lead.leadStatus === 'replied' || lead.leadStatus === 'completed'
-          ? lead.leadStatus
-          : lead.isSeen
-          ? 'seen'
-          : 'waiting_reply',
+      leadStatus: isProtectedOrTerminal ? lead.leadStatus : 'contacted',
       cadenceStatus:
-        lead.cadenceStatus === 'cancelled'
+        lead.cadenceStatus === 'cancelled' || lead.permanent_suppression || lead.leadStatus === 'hostile'
           ? 'cancelled'
           : preservedCompleted
           ? 'completed'
@@ -713,7 +718,7 @@ export function applyExactScheduleDatesToLead(
     followup1Date: exactFu1,
     followup2Date: exactFu2,
     followup3Date: exactFu3,
-    leadStatus: 'not_sent',
+    leadStatus: 'uncontacted',
     cadenceStatus: lead.cadenceStatus === 'cancelled' ? 'cancelled' : undefined,
     isCompleted: false,
     warmupStatus: emailOnly ? 'warmed' : (lead.warmupStatus || (lead.isWarmedUp ? 'warmed' : 'locked')),

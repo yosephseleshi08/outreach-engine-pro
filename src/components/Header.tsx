@@ -9,6 +9,7 @@ import {
   Inbox,
   Settings,
   Trash2,
+  TrendingUp,
 } from 'lucide-react';
 import { GlobalNavTab } from '../types';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -21,6 +22,7 @@ interface HeaderProps {
   instagramLeadCount?: number;
   inboxCount?: number;
   todayTaskCount?: number;
+  progressCount?: number;
   backstageCount?: number;
   isFrozen?: boolean;
   onToggleFreeze?: () => void;
@@ -33,6 +35,7 @@ export const Header: React.FC<HeaderProps> = ({
   instagramLeadCount = 0,
   inboxCount = 0,
   todayTaskCount = 0,
+  progressCount = 0,
   backstageCount = 0,
   isFrozen = false,
   onToggleFreeze,
@@ -80,6 +83,17 @@ export const Header: React.FC<HeaderProps> = ({
         ? 'bg-amber-500 text-slate-950 font-black animate-pulse'
         : undefined,
       colorClass: isFrozen ? 'text-cyan-400' : 'text-amber-400',
+    },
+    {
+      id: 'progress',
+      label: '📈 Progress',
+      icon: <TrendingUp className="w-4 h-4" />,
+      badge: progressCount > 0 ? progressCount : undefined,
+      badgeColor:
+        progressCount > 0
+          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-bold'
+          : undefined,
+      colorClass: 'text-emerald-400',
     },
     {
       id: 'dashboard',

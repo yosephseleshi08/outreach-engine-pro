@@ -4,6 +4,7 @@ import { getNextAvailableScheduleDate } from './cadenceEngine';
 import { getStrictVoiceTypeForId, recalculateAllVoiceTypes } from './voiceTypeEngine';
 import { extractInstagramHandle, findNormalizedDuplicateMatches } from './leadLifecycle';
 import { saveInboxLeadsToIdb, loadInboxLeadsFromIdb } from './indexedDbVault';
+import { getHostileSuppressedMatch } from './salesPipeline';
 
 export const INBOX_STORAGE_KEY = 'outreach_engine_lead_inbox_v1';
 
@@ -682,6 +683,30 @@ export function acceptInboxLeadIntoCrm(
     }
   );
 
+  const hostileMatch = getHostileSuppressedMatch(
+    {
+      name: lead.name,
+      city: leadCity,
+      link: storedLink,
+      platformLink: storedLink,
+      email: lead.email,
+      facebook: lead.facebook,
+      instagram: extractedIg,
+      rawDetails: lead.rawDetails,
+    },
+    [...combinedListForDup, ...igListForDup]
+  );
+
+  if (hostileMatch) {
+    return {
+      targetChannel,
+      newLead: hostileMatch,
+      updatedLeads: currentLeads,
+      isDuplicate: true,
+      duplicateReason: `🚫 Permanently Suppressed (Hostile): "${hostileMatch.name}" (${hostileMatch.id}) is blocked across both Instagram and Combined Outreach.`,
+    };
+  }
+
   if (normalizedMatch.hasMatch) {
     return {
       targetChannel,
@@ -763,6 +788,7 @@ export function acceptInboxLeadIntoCrm(
     followup7DM: '',
     breakupDM_Day14: '',
     breakupDM_Day30: '',
+    leadStatus: 'uncontacted',
     isSequenceConfigured: false,
     rawDetails: compactRawDetails(lead.rawDetails),
   };
@@ -868,7 +894,20 @@ export function acceptAllInboxLeadsIntoCrm(
         activeInstagram: instagramList,
       }
     );
-    if (normMatch.hasMatch) {
+    const hostileMatch = getHostileSuppressedMatch(
+      {
+        name: lead.name,
+        city: leadCity,
+        link: storedLink,
+        platformLink: storedLink,
+        email: lead.email,
+        facebook: lead.facebook,
+        instagram: extractedIg,
+        rawDetails: lead.rawDetails,
+      },
+      [...combinedList, ...instagramList]
+    );
+    if (hostileMatch || normMatch.hasMatch) {
       duplicateCount++;
       continue;
     }
@@ -936,6 +975,7 @@ export function acceptAllInboxLeadsIntoCrm(
       followup7DM: '',
       breakupDM_Day14: '',
       breakupDM_Day30: '',
+      leadStatus: 'uncontacted',
       isSequenceConfigured: false,
       rawDetails: compactRawDetails(lead.rawDetails),
     };

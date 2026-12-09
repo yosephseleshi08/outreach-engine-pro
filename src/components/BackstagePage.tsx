@@ -24,6 +24,13 @@ import { getVoiceTypeBadgeStyle, getVoiceTypeDisplayLabel } from '../utils/voice
 import { getChannelLabel } from '../utils/channelStorage';
 import { hasLeadSentHistory, getOrphanedCadences } from '../utils/leadLifecycle';
 import { getLocalTodayDateString } from '../utils/dispatchLog';
+import {
+  CADENCE_STATUS_LABELS,
+  isLeadOutOfAutomatedSequence,
+  isLeadPermanentlySuppressed,
+  isProtectedPostReplyStatus,
+  normalizeLegacyLeadStatus,
+} from '../utils/salesPipeline';
 
 interface BackstagePageProps {
   backstageLeads: ChannelLead[];
@@ -271,14 +278,18 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
   };
 
   const getStatusLabel = (lead: ChannelLead): { text: string; className: string } => {
+    if (isLeadPermanentlySuppressed(lead)) {
+      return { text: 'Hostile (Blocked)', className: 'text-rose-200 bg-rose-500/20 border-rose-500/40' };
+    }
     if (lead.cadenceStatus === 'cancelled') {
       return { text: 'Cadence Cancelled', className: 'text-rose-300 bg-rose-500/15 border-rose-500/30' };
     }
-    if (lead.leadStatus === 'replied') {
-      return { text: 'Replied', className: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' };
+    const norm = normalizeLegacyLeadStatus(lead.leadStatus, lead);
+    if (isProtectedPostReplyStatus(norm)) {
+      return { text: CADENCE_STATUS_LABELS[norm], className: 'text-emerald-300 bg-emerald-500/15 border-emerald-500/30' };
     }
-    if (lead.isCompleted || lead.leadStatus === 'completed') {
-      return { text: 'Completed', className: 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30' };
+    if (lead.isCompleted || norm === 'closed_no_reply' || norm === 'rejected') {
+      return { text: CADENCE_STATUS_LABELS[norm], className: 'text-indigo-300 bg-indigo-500/15 border-indigo-500/30' };
     }
     if (hasLeadSentHistory(lead)) {
       return { text: 'Orphaned (Running)', className: 'text-amber-300 bg-amber-500/15 border-amber-500/30' };
@@ -647,10 +658,7 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="flex items-center justify-end gap-2">
-                          {hasLeadSentHistory(lead) &&
-                            lead.cadenceStatus !== 'cancelled' &&
-                            !lead.isCompleted &&
-                            lead.leadStatus !== 'replied' && (
+                          {hasLeadSentHistory(lead) && !isLeadOutOfAutomatedSequence(lead) && (
                               <button
                                 type="button"
                                 onClick={() => handleCancelCadenceSingle(lead)}
@@ -662,15 +670,24 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
                               </button>
                             )}
 
-                          <button
-                            type="button"
-                            onClick={() => handleRestoreUids([uid])}
-                            className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 hover:text-white border border-emerald-500/30 text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1"
-                            title={`Restore ${lead.name} to ${getChannelLabel(sourceChannel)}`}
-                          >
-                            <RotateCcw className="w-3.5 h-3.5" />
-                            <span>Restore</span>
-                          </button>
+                          {isLeadPermanentlySuppressed(lead) ? (
+                            <span
+                              className="px-2.5 py-1.5 rounded-lg bg-rose-500/10 text-rose-300 border border-rose-500/25 text-xs font-semibold inline-flex items-center gap-1 cursor-not-allowed"
+                              title="Hostile lead — permanently suppressed across both channels"
+                            >
+                              <span>🚫 Hostile Locked</span>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreUids([uid])}
+                              className="px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-300 hover:text-white border border-emerald-500/30 text-xs font-semibold transition cursor-pointer inline-flex items-center gap-1"
+                              title={`Restore ${lead.name} to ${getChannelLabel(sourceChannel)}`}
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Restore</span>
+                            </button>
+                          )}
 
                           <button
                             type="button"

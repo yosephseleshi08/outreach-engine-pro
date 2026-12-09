@@ -39,6 +39,10 @@ import {
   parseWorkbookBuffer,
   ParsedWorkbookData,
 } from '../../utils/bulkScheduleParser';
+import {
+  isLeadOutOfAutomatedSequence,
+  isLeadSuppressedAcrossChannels,
+} from '../../utils/salesPipeline';
 
 interface ScheduleSubPageProps {
   channel: MultiChannelType;
@@ -115,7 +119,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
           followup2Date: undefined,
           followup3Date: undefined,
           followupCount: 0,
-          leadStatus: 'not_sent' as const,
+          leadStatus: 'uncontacted' as const,
           cadenceStatus: undefined,
           isCompleted: false,
           warmupStatus: emailOnly ? ('warmed' as const) : undefined,
@@ -135,7 +139,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
           dispatchDate: normalized,
           dmSent: true,
           status: 'dispatched' as const,
-          leadStatus: l.isSeen ? ('seen' as const) : ('waiting_reply' as const),
+          leadStatus: 'contacted' as const,
           cadenceStatus: 'running' as const,
           isCompleted: false,
           followupCount:
@@ -186,7 +190,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
         followup1Date: recalculated.followup1Date,
         followup2Date: recalculated.followup2Date,
         followup3Date: recalculated.followup3Date,
-        leadStatus: 'not_sent' as const,
+        leadStatus: 'uncontacted' as const,
         cadenceStatus: l.cadenceStatus === 'cancelled' ? ('cancelled' as const) : undefined,
         isCompleted: false,
         warmupStatus: emailOnly
@@ -352,13 +356,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
 
     // Count exact leads due today after applying this Excel schedule
     const dueTodayAfterApply = built.updatedLeads.filter((lead) => {
-      if (
-        lead.isCompleted ||
-        lead.isArchived ||
-        lead.cadenceStatus === 'cancelled' ||
-        lead.leadStatus === 'replied' ||
-        lead.leadStatus === 'completed'
-      ) {
+      if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead) || lead.isArchived) {
         return false;
       }
       const resolved = resolveLeadCadenceStep(lead, todayStr);

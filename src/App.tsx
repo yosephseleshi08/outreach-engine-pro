@@ -6,6 +6,7 @@ import { ExecutiveDashboard } from './components/ExecutiveDashboard';
 import { HistoryPage } from './components/HistoryPage';
 import { LeadInboxView } from './components/LeadInboxView';
 import { BackstagePage } from './components/BackstagePage';
+import { ProgressPage } from './components/ProgressPage';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   ChannelLead,
@@ -33,14 +34,22 @@ import { isPipelineFrozenNow, togglePipelineFreeze } from './utils/pipelineFreez
 import { runDiagnosticDataRepair } from './utils/dataRepair';
 import { backfillDispatchLogFromLeads } from './utils/dispatchLog';
 import { checkAndFreezeRolloverObligations } from './utils/dailyObligation';
+import {
+  runSalesPipelineMigrationAndSeed,
+  isLeadOutOfAutomatedSequence,
+  isLeadSuppressedAcrossChannels,
+  isProtectedPostReplyStatus,
+  normalizeLegacyLeadStatus,
+} from './utils/salesPipeline';
 
 export default function App() {
   const [activeNavTab, setActiveNavTab] = useState<GlobalNavTab>('today');
   const [isFrozen, setIsFrozen] = useState<boolean>(() => isPipelineFrozenNow());
   const [inboxCount, setInboxCount] = useState<number>(() => loadInboxLeads().length);
 
-  // Run auto-clean Diagnostic Data Repair, immutable dispatch backfill, and rollover freeze on startup
+  // Run one-time Sales Pipeline migration & seed, diagnostic data repair, dispatch backfill, and rollover freeze
   useState(() => {
+    runSalesPipelineMigrationAndSeed(false);
     runDiagnosticDataRepair(false);
     backfillDispatchLogFromLeads([
       ...loadChannelLeads('combined'),
@@ -80,6 +89,14 @@ export default function App() {
       }
       if (hydratedIg) {
         setInstagramLeads(hydratedIg);
+      }
+      if (hydratedCombined || hydratedIg) {
+        const res = runSalesPipelineMigrationAndSeed(false);
+        if (res.migratedCount > 0 || res.seeded) {
+          setCombinedLeads(loadChannelLeads('combined'));
+          setInstagramLeads(loadChannelLeads('instagram'));
+          setBackstageLeads(loadBackstageLeads());
+        }
       }
     })();
     return () => {
@@ -165,15 +182,10 @@ export default function App() {
     if (isTodaySunday() || isFrozen) return 0; // Paused on Sunday Rest Mode or Pipeline Freeze Mode
     const all = [...combinedLeads, ...instagramLeads];
     return all.filter((l) => {
-      if (
-        l.isCompleted ||
-        l.isArchived ||
-        l.cadenceStatus === 'cancelled' ||
-        l.leadStatus === 'replied' ||
-        l.leadStatus === 'completed'
-      ) {
+      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, all)) {
         return false;
       }
+      if (l.isArchived) return false;
       if (isLeadDismissedToday(l)) return false;
 
       const resolved = resolveLeadCadenceStep(l, todayStr);
@@ -195,6 +207,14 @@ export default function App() {
       return resolved.isFollowupDue;
     }).length;
   }, [combinedLeads, instagramLeads, todayStr, isFrozen]);
+
+  const progressCount = useMemo(() => {
+    return [...combinedLeads, ...instagramLeads].filter((l) => {
+      if (l.isArchived) return false;
+      const st = normalizeLegacyLeadStatus(l.leadStatus, l);
+      return isProtectedPostReplyStatus(st);
+    }).length;
+  }, [combinedLeads, instagramLeads]);
 
   return (
     <div className="min-h-screen bg-[#080c14] text-slate-100 flex flex-col selection:bg-indigo-500/30 selection:text-indigo-200">
@@ -221,6 +241,7 @@ export default function App() {
           instagramLeadCount={instagramLeads.length}
           inboxCount={inboxCount}
           todayTaskCount={todayTaskCount}
+          progressCount={progressCount}
           backstageCount={backstageLeads.length}
           isFrozen={isFrozen}
           onToggleFreeze={handleToggleFreeze}
@@ -292,6 +313,15 @@ export default function App() {
               onNavigateToBackstage={() => setActiveNavTab('backstage')}
               isFrozen={isFrozen}
               onToggleFreeze={handleToggleFreeze}
+            />
+          )}
+
+          {activeNavTab === 'progress' && (
+            <ProgressPage
+              combinedLeads={combinedLeads}
+              instagramLeads={instagramLeads}
+              onUpdateCombinedLeads={handleUpdateCombinedLeads}
+              onUpdateInstagramLeads={handleUpdateInstagramLeads}
             />
           )}
 

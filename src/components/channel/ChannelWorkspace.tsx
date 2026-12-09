@@ -19,6 +19,7 @@ import { MockupSubPage } from './MockupSubPage';
 import { getChannelLabel } from '../../utils/channelStorage';
 import { getLeadEvidenceCount } from '../../utils/evidenceStorage';
 import { getLocalTodayStr, getLocalTomorrowStr, toCleanDateStr, resolveLeadCadenceStep } from '../../utils/cadenceEngine';
+import { isLeadOutOfAutomatedSequence, isLeadSuppressedAcrossChannels } from '../../utils/salesPipeline';
 
 interface ChannelWorkspaceProps {
   channel: MultiChannelType;
@@ -107,14 +108,16 @@ export function ChannelWorkspace({
 
   // Warm-up counter: leads where clean scheduledDate === tomorrowStr && warmupStatus !== 'warmed'
   const tomorrowLockedCount = leads.filter((lead) => {
-    if (lead.isArchived || lead.cadenceStatus === 'cancelled') return false;
+    if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead) || lead.isArchived) {
+      return false;
+    }
     const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
     return cleanScheduledDate === tomorrowStr && lead.warmupStatus !== 'warmed';
   }).length;
 
   // Calculate actionable items in this channel for badge (Initial due + Day 4 + Day 8 + Day 14)
   const urgentCount = leads.filter((l) => {
-    if (l.isCompleted || l.cadenceStatus === 'cancelled' || l.leadStatus === 'replied' || l.leadStatus === 'completed') return false;
+    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
     const resolved = resolveLeadCadenceStep(l, todayStr);
     if (resolved.stageNumber === 0) {
       return Boolean(l.scheduledDate && l.scheduledDate <= todayStr);

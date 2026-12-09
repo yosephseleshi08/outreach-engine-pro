@@ -261,7 +261,15 @@ export interface WeeklyAnalysisSummary {
 
 export type MultiChannelType = 'combined' | 'instagram' | 'email' | 'facebook';
 
-export type GlobalNavTab = 'combined' | 'instagram' | 'inbox' | 'today' | 'dashboard' | 'history' | 'backstage';
+export type GlobalNavTab =
+  | 'combined'
+  | 'instagram'
+  | 'inbox'
+  | 'today'
+  | 'progress'
+  | 'dashboard'
+  | 'history'
+  | 'backstage';
 
 export type DailyHistoryStatus = 'full' | 'partial' | 'zero' | 'sunday' | 'frozen' | 'pre_launch' | 'empty';
 
@@ -343,7 +351,39 @@ export interface InboxLead {
   rawDetails?: Record<string, any>;
 }
 
-export type CadenceLeadStatus = 'not_sent' | 'waiting_reply' | 'seen' | 'replied' | 'completed';
+export type CadenceLeadStatus =
+  | 'uncontacted'
+  | 'contacted'
+  | 'replied'
+  | 'mockup_requested'
+  | 'mockup_building'
+  | 'mockup_delivered'
+  | 'client'
+  | 'closed_no_reply'
+  | 'rejected'
+  | 'hostile';
+
+export type ReplyOutcome =
+  | 'interested'
+  | 'mockup_requested'
+  | 'question'
+  | 'not_now'
+  | 'rejected'
+  | 'hostile'
+  | 'other';
+
+export type MockupPipelineState =
+  | 'requested'
+  | 'building'
+  | 'delivered'
+  | 'responded'
+  | 'no_response';
+
+export interface ManualTouch {
+  date: string; // YYYY-MM-DD
+  message_text: string;
+  channel: string;
+}
 
 export type VoiceType =
   | 'IG-1'
@@ -428,21 +468,46 @@ export interface ChannelLead {
   // Sub-page D: Follow-up & Cadence Status
   isCompleted?: boolean;
   completedAt?: string;
-  leadStatus?: CadenceLeadStatus; // 'not_sent' | 'waiting_reply' | 'seen' | 'replied' | 'completed'
+  leadStatus?: CadenceLeadStatus;
   status?: string; // Compatibility alias (e.g. 'sent' | 'dispatched')
   dispatchDate?: string; // Explicit local YYYY-MM-DD dispatch date
   dispatchedAt?: string; // ISO dispatch timestamp
   isSeen?: boolean; // 👀 Seen toggle (retains cadence timers)
   initialSentDate?: string; // YYYY-MM-DD
-  followup1Date?: string; // Day 7 follow-up date
-  followup2Date?: string; // Day 14 follow-up date
-  followup3Date?: string; // Day 30 follow-up date
+  followup1Date?: string; // Day 4 follow-up date
+  followup2Date?: string; // Day 8 follow-up date
+  followup3Date?: string; // Day 14 follow-up date
   followup1SentDate?: string;
   followup2SentDate?: string;
   followup3SentDate?: string;
-  followupCount?: number; // 0 = initial, 1 = Day 7 sent, 2 = Day 14 sent, 3 = Day 30 sent
+  followupCount?: number; // 0 = initial, 1 = Day 4 sent, 2 = Day 8 sent, 3 = Day 14 sent
   repliedAt?: string;
   dismissedDate?: string; // YYYY-MM-DD: date when lead was removed/dismissed from daily queue
+
+  // Sales Pipeline: Reply Tracking, Manual Touches & Suppression
+  reply_date?: string; // YYYY-MM-DD
+  reply_text?: string;
+  reply_channel?: string;
+  outcome?: ReplyOutcome | string;
+  rejection_reason?: string;
+  comment_engaged_before_dm?: boolean;
+  manual_touches?: ManualTouch[];
+  permanent_suppression?: boolean;
+  revived_at?: string;
+  revive_thread_count?: number;
+
+  // Sales Pipeline: Mockup Sub-Page Tracking
+  mockup_state?: MockupPipelineState;
+  requested_date?: string; // YYYY-MM-DD
+  built_date?: string; // YYYY-MM-DD
+  delivered_date?: string; // YYYY-MM-DD
+  mockup_url?: string;
+  response_received?: boolean;
+
+  // Send Guards: D0 Specific Fact & D8 Fresh Screenshot Proof
+  D0_Specific_Fact?: string;
+  proof_captured_date?: string; // YYYY-MM-DD
+  proof_text?: string;
 
   // Sub-page E: Evidence Locker
   evidenceImages?: EvidenceImage[];

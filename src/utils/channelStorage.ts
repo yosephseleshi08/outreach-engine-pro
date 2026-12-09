@@ -326,12 +326,22 @@ export function normalizeLeadDatesOnLoad(lead: ChannelLead): ChannelLead {
   const cleanInitial = toCleanDateStr(lead.initialSentDate) ?? normDateStr(lead.initialSentDate);
   const cleanDispatch = toCleanDateStr(lead.dispatchDate) ?? normDateStr(lead.dispatchDate);
   const cleanWarmedUpAt = toCleanDateStr(lead.warmedUpAt) ?? normDateStr(lead.warmedUpAt);
+  const cleanReplyDate = toCleanDateStr(lead.reply_date) ?? normDateStr(lead.reply_date);
+  const cleanRequestedDate = toCleanDateStr(lead.requested_date) ?? normDateStr(lead.requested_date);
+  const cleanBuiltDate = toCleanDateStr(lead.built_date) ?? normDateStr(lead.built_date);
+  const cleanDeliveredDate = toCleanDateStr(lead.delivered_date) ?? normDateStr(lead.delivered_date);
+  const cleanProofDate = toCleanDateStr(lead.proof_captured_date) ?? normDateStr(lead.proof_captured_date);
 
   if (
     cleanScheduled === (lead.scheduledDate ?? undefined) &&
     cleanInitial === (lead.initialSentDate ?? undefined) &&
     cleanDispatch === (lead.dispatchDate ?? undefined) &&
-    cleanWarmedUpAt === (lead.warmedUpAt ?? undefined)
+    cleanWarmedUpAt === (lead.warmedUpAt ?? undefined) &&
+    cleanReplyDate === (lead.reply_date ?? undefined) &&
+    cleanRequestedDate === (lead.requested_date ?? undefined) &&
+    cleanBuiltDate === (lead.built_date ?? undefined) &&
+    cleanDeliveredDate === (lead.delivered_date ?? undefined) &&
+    cleanProofDate === (lead.proof_captured_date ?? undefined)
   ) {
     return lead;
   }
@@ -342,6 +352,11 @@ export function normalizeLeadDatesOnLoad(lead: ChannelLead): ChannelLead {
     initialSentDate: cleanInitial || undefined,
     dispatchDate: cleanDispatch || undefined,
     warmedUpAt: cleanWarmedUpAt || undefined,
+    reply_date: cleanReplyDate || undefined,
+    requested_date: cleanRequestedDate || undefined,
+    built_date: cleanBuiltDate || undefined,
+    delivered_date: cleanDeliveredDate || undefined,
+    proof_captured_date: cleanProofDate || undefined,
   };
 }
 
@@ -733,7 +748,9 @@ export function getLeadLockReason(lead: ChannelLead): LeadLockReason {
       lead.followup2SentDate ||
       lead.followup3SentDate ||
       (lead.followupCount && lead.followupCount > 0) ||
-      (lead.leadStatus && lead.leadStatus !== 'not_sent')
+      Boolean(lead.reply_date) ||
+      Boolean(lead.permanent_suppression) ||
+      (lead.leadStatus && lead.leadStatus !== 'uncontacted')
   );
   if (isSent) return 'sent';
 

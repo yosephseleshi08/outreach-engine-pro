@@ -23,11 +23,23 @@ import {
   Mail,
   Facebook,
   Instagram,
+  MessageSquare,
 } from 'lucide-react';
 import { ChannelLead, MultiChannelType } from '../../types';
 import { QuickNoteModal } from '../QuickNoteModal';
 import { EvidenceViewerModal } from '../EvidenceViewerModal';
+import { ReplyLoggerModal } from '../ReplyLoggerModal';
 import { getLeadEvidenceCount } from '../../utils/evidenceStorage';
+import {
+  CADENCE_STATUS_LABELS,
+  applyMarkBlockedHostile,
+  isLeadOutOfAutomatedSequence,
+  isLeadSuppressedAcrossChannels,
+  normalizeLegacyLeadStatus,
+  propagateHostileAcrossStores,
+  validateD0SpecificFact,
+  validateD8ProofFreshness,
+} from '../../utils/salesPipeline';
 import {
   getLocalTodayStr,
   normalizeToLocalDateStr,
@@ -37,7 +49,6 @@ import {
   addDays,
   markInitialSent,
   markFollowupSent,
-  markLeadReplied,
   toggleLeadSeen,
   dismissLeadForToday,
   restoreDismissedLead,
@@ -81,6 +92,7 @@ export function FollowupScheduleSubPage({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [noteModalLead, setNoteModalLead] = useState<ChannelLead | null>(null);
   const [evidenceModalLead, setEvidenceModalLead] = useState<ChannelLead | null>(null);
+  const [replyModalLead, setReplyModalLead] = useState<ChannelLead | null>(null);
   const [adminOverrideEnabled, setAdminOverrideEnabled] = useState(false);
   const [backstageLeads, setBackstageLeads] = useState<ChannelLead[]>(() => loadBackstageLeads());
 
@@ -272,8 +284,7 @@ export function FollowupScheduleSubPage({
   // 1. Sub-tab: DUE TODAY (Initial due today/overdue OR Day 4 due OR Day 8 due OR Day 14 due), sorted by wave priority D14->D8->D4->D0
   const dueTodayLeads = sortLeadsByWavePriority(
     cadencePool.filter((l) => {
-      if (l.isCompleted || l.leadStatus === 'replied' || l.leadStatus === 'completed') return false;
-      if (l.cadenceStatus === 'cancelled') return false;
+      if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
       if (isLeadDismissedToday(l)) return false;
 
       const resolved = resolveLeadCadenceStep(l, todayStr);
@@ -310,8 +321,7 @@ export function FollowupScheduleSubPage({
   // 2. Sub-tab: DAY 4 (Kitchen Ticket PDF)
   const day4ActionableLeads = cadencePool.filter((l) => isDay4FollowupDue(l, todayStr));
   const day4LockedLeads = cadencePool.filter((l) => {
-    if (l.isCompleted || l.leadStatus === 'replied' || l.leadStatus === 'completed') return false;
-    if (l.cadenceStatus === 'cancelled') return false;
+    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
     const resolved = resolveLeadCadenceStep(l, todayStr);
     if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
     if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
@@ -332,8 +342,7 @@ export function FollowupScheduleSubPage({
   // 3. Sub-tab: DAY 8 (Takeout Surge)
   const day8ActionableLeads = cadencePool.filter((l) => isDay8FollowupDue(l, todayStr));
   const day8LockedLeads = cadencePool.filter((l) => {
-    if (l.isCompleted || l.leadStatus === 'replied' || l.leadStatus === 'completed') return false;
-    if (l.cadenceStatus === 'cancelled') return false;
+    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
     const resolved = resolveLeadCadenceStep(l, todayStr);
     if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
     if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
@@ -356,8 +365,7 @@ export function FollowupScheduleSubPage({
   // 4. Sub-tab: DAY 14 (Final Nudge / Breakup)
   const day14ActionableLeads = cadencePool.filter((l) => isDay14FollowupDue(l, todayStr));
   const day14LockedLeads = cadencePool.filter((l) => {
-    if (l.isCompleted || l.leadStatus === 'replied' || l.leadStatus === 'completed') return false;
-    if (l.cadenceStatus === 'cancelled') return false;
+    if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
     const resolved = resolveLeadCadenceStep(l, todayStr);
     if (resolved.isFollowupDue || resolved.stageNumber !== null) return false;
     if (!resolved.effectiveInitialSentDate && !l.dmSent) return false;
@@ -379,7 +387,7 @@ export function FollowupScheduleSubPage({
 
   // 5. Sub-tab: COMPLETED / ARCHIVED
   const completedLeads = leads.filter((l) => {
-    return l.isCompleted || l.leadStatus === 'replied' || l.leadStatus === 'completed';
+    return isLeadOutOfAutomatedSequence(l);
   });
 
   const subTabs: { id: FollowupCadenceTab; label: string; count: number; icon: React.ReactNode }[] = [
@@ -546,6 +554,12 @@ export function FollowupScheduleSubPage({
               const isToday = targetDate === todayStr;
 
               const copyText = getMessageForCadenceStage(lead, stageNumber);
+              const d0FactCheck = isInitial ? validateD0SpecificFact(lead.D0_Specific_Fact) : null;
+              const d8ProofCheck = isDay8 ? validateD8ProofFreshness(lead, todayStr) : null;
+              const isGuardBlocked = Boolean(
+                (d0FactCheck && !d0FactCheck.allowed) || (d8ProofCheck && !d8ProofCheck.allowed)
+              );
+              const effectiveDispatchLocked = isDispatchLocked || isGuardBlocked;
 
               return (
                 <div
@@ -705,6 +719,107 @@ export function FollowupScheduleSubPage({
                     </div>
                   )}
 
+                  {/* D0 Specific Fact Guard (Stage 0) */}
+                  {isInitial && (
+                    <div
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        d0FactCheck?.allowed
+                          ? 'border-emerald-500/25 bg-emerald-950/15'
+                          : 'border-rose-500/40 bg-rose-950/20'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-bold text-slate-200">
+                          D0 Specific Fact Guard
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            d0FactCheck?.allowed ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {d0FactCheck?.allowed ? 'Verified detail present' : d0FactCheck?.reason}
+                        </span>
+                      </div>
+                      <input
+                        type="text"
+                        value={lead.D0_Specific_Fact || ''}
+                        onChange={(e) =>
+                          handleUpdateLeadItem({
+                            ...lead,
+                            D0_Specific_Fact: e.target.value,
+                          })
+                        }
+                        placeholder="e.g. Linktree menu PDF in IG bio takes 3 taps on mobile"
+                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                      />
+                    </div>
+                  )}
+
+                  {/* D8 Stale Screenshot Guard (Stage 8) */}
+                  {isDay8 && d8ProofCheck && (
+                    <div
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        d8ProofCheck.allowed
+                          ? 'border-emerald-500/25 bg-emerald-950/15'
+                          : 'border-rose-500/40 bg-rose-950/20'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-bold text-slate-200">
+                          D8 Proof Freshness Guard
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            d8ProofCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {d8ProofCheck.allowed
+                            ? `Fresh (${d8ProofCheck.ageDays}d old)`
+                            : d8ProofCheck.reason}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="date"
+                            value={d8ProofCheck.capturedDate || ''}
+                            onChange={(e) =>
+                              handleUpdateLeadItem({
+                                ...lead,
+                                proof_captured_date: e.target.value || undefined,
+                              })
+                            }
+                            className="flex-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateLeadItem({
+                                ...lead,
+                                proof_captured_date: todayStr,
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-white font-semibold cursor-pointer"
+                          >
+                            Today
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={lead.proof_text || ''}
+                          onChange={(e) =>
+                            handleUpdateLeadItem({
+                              ...lead,
+                              proof_text: e.target.value || undefined,
+                            })
+                          }
+                          placeholder="Proof summary (no seasonal keywords)"
+                          className="px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500"
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   {/* Amber Sticky Note Box Preview */}
                   {renderQuickNoteBox(lead)}
 
@@ -760,19 +875,32 @@ export function FollowupScheduleSubPage({
 
                       <button
                         type="button"
-                        onClick={() => handleUpdateLeadItem(markLeadReplied(lead))}
+                        onClick={() => setReplyModalLead(lead)}
                         className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition cursor-pointer flex items-center gap-1"
                       >
-                        <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>Replied!</span>
+                        <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Log Reply</span>
                       </button>
 
-                      {/* DISPATCH BUTTON: Disabled if isDispatchLocked */}
                       <button
                         type="button"
-                        disabled={isDispatchLocked}
                         onClick={() => {
-                          if (isDispatchLocked) return;
+                          const blocked = applyMarkBlockedHostile(lead);
+                          handleUpdateLeadItem(blocked);
+                          propagateHostileAcrossStores(blocked);
+                        }}
+                        className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer"
+                        title="Permanently block as hostile across both channels"
+                      >
+                        🚫 Mark Blocked
+                      </button>
+
+                      {/* DISPATCH BUTTON: Disabled if warmup locked OR D0/D8 guard fails */}
+                      <button
+                        type="button"
+                        disabled={effectiveDispatchLocked}
+                        onClick={() => {
+                          if (effectiveDispatchLocked) return;
                           if (isInitial) {
                             handleUpdateLeadItem(markInitialSent(lead));
                           } else if (isDay4) {
@@ -784,7 +912,7 @@ export function FollowupScheduleSubPage({
                           }
                         }}
                         className={
-                          isDispatchLocked
+                          effectiveDispatchLocked
                             ? 'px-4 py-1.5 rounded-xl bg-slate-800 text-slate-500 border border-slate-700/60 font-bold text-xs flex items-center gap-1.5 cursor-not-allowed opacity-60 shadow-none'
                             : 'px-4 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-indigo-600/30 transition cursor-pointer'
                         }
@@ -793,13 +921,23 @@ export function FollowupScheduleSubPage({
                             ? isWarmedToday
                               ? 'Initial DM is locked today. Unlocks automatically at midnight (00:00) to satisfy previous-day warm-up law'
                               : "Dispatch is locked until this lead is marked as 'warmed' before dispatch day"
+                            : isGuardBlocked
+                            ? (d0FactCheck?.reason || d8ProofCheck?.reason)
                             : undefined
                         }
                       >
-                        {isDispatchLocked ? (
+                        {effectiveDispatchLocked ? (
                           <>
                             <Lock className="w-3.5 h-3.5 text-amber-500" />
-                            <span>{isWarmedToday ? '🔒 Locked - Unlocks at Midnight' : '🔒 Dispatch Locked'}</span>
+                            <span>
+                              {isDispatchLocked
+                                ? isWarmedToday
+                                  ? '🔒 Locked - Unlocks at Midnight'
+                                  : '🔒 Dispatch Locked'
+                                : isInitial
+                                ? '🔒 Missing D0 Fact'
+                                : '🔒 Proof Guard Active'}
+                            </span>
                           </>
                         ) : (
                           <>
@@ -932,11 +1070,23 @@ export function FollowupScheduleSubPage({
 
                         <button
                           type="button"
-                          onClick={() => handleUpdateLeadItem(markLeadReplied(lead))}
+                          onClick={() => setReplyModalLead(lead)}
                           className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition cursor-pointer flex items-center gap-1"
                         >
-                          <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>Replied!</span>
+                          <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Log Reply</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const blocked = applyMarkBlockedHostile(lead);
+                            handleUpdateLeadItem(blocked);
+                            propagateHostileAcrossStores(blocked);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer"
+                        >
+                          🚫 Mark Blocked
                         </button>
 
                         <button
@@ -1055,6 +1205,7 @@ export function FollowupScheduleSubPage({
               {day8ActionableLeads.map((lead) => {
                 const day8Msg = getMessageForCadenceStage(lead, 8);
                 const fu2Date = lead.followup2Date || addDays(getEffectiveInitialSentDate(lead) || getLeadBaseContactDate(lead), 8);
+                const d8ProofCheck = validateD8ProofFreshness(lead, todayStr);
 
                 return (
                   <div
@@ -1108,6 +1259,68 @@ export function FollowupScheduleSubPage({
                       </p>
                     </div>
 
+                    <div
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        d8ProofCheck.allowed
+                          ? 'border-emerald-500/25 bg-emerald-950/15'
+                          : 'border-rose-500/40 bg-rose-950/20'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="font-mono font-bold text-slate-200">
+                          D8 Proof Freshness Guard
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium ${
+                            d8ProofCheck.allowed ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          {d8ProofCheck.allowed
+                            ? `Fresh (${d8ProofCheck.ageDays}d old)`
+                            : d8ProofCheck.reason}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <div className="flex items-center gap-1.5">
+                          <input
+                            type="date"
+                            value={d8ProofCheck.capturedDate || ''}
+                            onChange={(e) =>
+                              handleUpdateLeadItem({
+                                ...lead,
+                                proof_captured_date: e.target.value || undefined,
+                              })
+                            }
+                            className="flex-1 px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 tabular-nums"
+                          />
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateLeadItem({
+                                ...lead,
+                                proof_captured_date: todayStr,
+                              })
+                            }
+                            className="px-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[11px] text-white font-semibold cursor-pointer"
+                          >
+                            Today
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={lead.proof_text || ''}
+                          onChange={(e) =>
+                            handleUpdateLeadItem({
+                              ...lead,
+                              proof_text: e.target.value || undefined,
+                            })
+                          }
+                          placeholder="Proof summary (no seasonal keywords)"
+                          className="px-2.5 py-1 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500"
+                        />
+                      </div>
+                    </div>
+
                     {renderQuickNoteBox(lead)}
 
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/5">
@@ -1149,20 +1362,38 @@ export function FollowupScheduleSubPage({
 
                         <button
                           type="button"
-                          onClick={() => handleUpdateLeadItem(markLeadReplied(lead))}
+                          onClick={() => setReplyModalLead(lead)}
                           className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition cursor-pointer flex items-center gap-1"
                         >
-                          <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>Replied!</span>
+                          <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Log Reply</span>
                         </button>
 
                         <button
                           type="button"
-                          onClick={() => handleUpdateLeadItem(markFollowupSent(lead, 2))}
-                          className="px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-purple-600/30 transition cursor-pointer"
+                          onClick={() => {
+                            const blocked = applyMarkBlockedHostile(lead);
+                            handleUpdateLeadItem(blocked);
+                            propagateHostileAcrossStores(blocked);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer"
                         >
-                          <Check className="w-3.5 h-3.5" />
-                          <span>Mark Day 8 Sent</span>
+                          🚫 Mark Blocked
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={!d8ProofCheck.allowed}
+                          onClick={() => handleUpdateLeadItem(markFollowupSent(lead, 2))}
+                          title={d8ProofCheck.reason}
+                          className={
+                            !d8ProofCheck.allowed
+                              ? 'px-4 py-1.5 rounded-xl bg-slate-800 text-slate-500 border border-slate-700/60 font-bold text-xs flex items-center gap-1.5 cursor-not-allowed opacity-60'
+                              : 'px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-md shadow-purple-600/30 transition cursor-pointer'
+                          }
+                        >
+                          {!d8ProofCheck.allowed ? <Lock className="w-3.5 h-3.5 text-amber-400" /> : <Check className="w-3.5 h-3.5" />}
+                          <span>{!d8ProofCheck.allowed ? '🔒 Proof Guard Active' : 'Mark Day 8 Sent'}</span>
                         </button>
                       </div>
                     </div>
@@ -1349,11 +1580,23 @@ export function FollowupScheduleSubPage({
 
                         <button
                           type="button"
-                          onClick={() => handleUpdateLeadItem(markLeadReplied(lead))}
+                          onClick={() => setReplyModalLead(lead)}
                           className="px-3 py-1.5 rounded-xl bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/40 text-xs font-bold transition cursor-pointer flex items-center gap-1"
                         >
-                          <CheckCheck className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>Replied!</span>
+                          <MessageSquare className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>Log Reply</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const blocked = applyMarkBlockedHostile(lead);
+                            handleUpdateLeadItem(blocked);
+                            propagateHostileAcrossStores(blocked);
+                          }}
+                          className="px-3 py-1.5 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 border border-rose-500/30 text-xs font-bold transition cursor-pointer"
+                        >
+                          🚫 Mark Blocked
                         </button>
 
                         <button
@@ -1454,33 +1697,28 @@ export function FollowupScheduleSubPage({
               </p>
             </div>
           ) : (
-            completedLeads.map((lead) => (
-              <div
-                key={lead.id}
-                className="rounded-2xl border border-white/10 bg-slate-950/40 p-4 space-y-2 backdrop-blur-sm"
-              >
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-xs font-bold text-slate-400 bg-white/5 px-2 py-0.5 rounded border border-white/10">
-                      {lead.id}
-                    </span>
-                    <h3 className="font-bold text-white text-sm font-['Outfit']">{lead.name}</h3>
-                    {lead.leadStatus === 'replied' ? (
-                      <span className="text-xs font-bold text-emerald-300 bg-emerald-500/20 px-2 py-0.5 rounded border border-emerald-500/30 flex items-center gap-1">
-                        <CheckCheck className="w-3 h-3 text-emerald-400" />
-                        <span>Replied</span>
+            completedLeads.map((lead) => {
+              const normStatus = normalizeLegacyLeadStatus(lead.leadStatus, lead);
+              return (
+                <div
+                  key={lead.id}
+                  className="rounded-2xl border border-white/10 bg-slate-950/40 p-4 space-y-2 backdrop-blur-sm"
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-xs font-bold text-slate-400 bg-white/5 px-2 py-0.5 rounded border border-white/10">
+                        {lead.id}
                       </span>
-                    ) : (
-                      <span className="text-xs font-bold text-slate-400 bg-white/5 px-2 py-0.5 rounded border border-white/10 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 text-slate-400" />
-                        <span>Cadence Concluded</span>
+                      <h3 className="font-bold text-white text-sm font-['Outfit']">{lead.name}</h3>
+                      <span className="text-xs font-bold text-slate-200 bg-white/5 px-2 py-0.5 rounded border border-white/10">
+                        {CADENCE_STATUS_LABELS[normStatus]}
                       </span>
-                    )}
+                    </div>
+                    {renderDispatchLinks(lead)}
                   </div>
-                  {renderDispatchLinks(lead)}
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       )}
@@ -1512,6 +1750,20 @@ export function FollowupScheduleSubPage({
         onUpdateLead={(updated) => {
           setEvidenceModalLead(updated);
           handleUpdateLeadItem(updated);
+        }}
+      />
+
+      {/* Reply Logger Modal */}
+      <ReplyLoggerModal
+        isOpen={Boolean(replyModalLead)}
+        lead={replyModalLead}
+        onClose={() => setReplyModalLead(null)}
+        onSave={(updated) => {
+          handleUpdateLeadItem(updated);
+          if (updated.leadStatus === 'hostile') {
+            propagateHostileAcrossStores(updated);
+          }
+          setReplyModalLead(null);
         }}
       />
     </div>

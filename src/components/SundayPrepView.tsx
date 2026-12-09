@@ -28,6 +28,7 @@ import {
 } from '../utils/cadenceEngine';
 import { getPlatformLink } from '../utils/channelStorage';
 import { TestLinkButton } from './TestLinkButton';
+import { isLeadOutOfAutomatedSequence } from '../utils/salesPipeline';
 
 interface SundayPrepViewProps {
   combinedLeads?: ChannelLead[];
@@ -131,7 +132,7 @@ export const SundayPrepView: React.FC<SundayPrepViewProps> = ({
   const mondayQueue = useMemo(() => {
     // 1. Leads explicitly scheduled for Monday
     const scheduledForMonday = allLeads.filter((l) => {
-      if (l.isCompleted || l.leadStatus === 'replied' || l.leadStatus === 'completed') return false;
+      if (isLeadOutOfAutomatedSequence(l)) return false;
       return l.scheduledDate === nextMondayStr;
     });
 
@@ -141,7 +142,7 @@ export const SundayPrepView: React.FC<SundayPrepViewProps> = ({
 
     // 2. Fallback: upcoming unsent leads ready for launch
     const pendingLeads = allLeads.filter((l) => {
-      if (l.isCompleted || l.leadStatus === 'replied' || l.leadStatus === 'completed') return false;
+      if (isLeadOutOfAutomatedSequence(l)) return false;
       return !l.initialSentDate && !l.dmSent && (!l.followupCount || l.followupCount === 0);
     });
 

@@ -1,4 +1,9 @@
 import { ChannelLead } from '../types';
+import {
+  isProtectedPostReplyStatus,
+  isTerminalLeadStatus,
+  normalizeLegacyLeadStatus,
+} from './salesPipeline';
 
 export const EMAIL_EXTRACT_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
 
@@ -355,6 +360,18 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
     }
   }
 
+  // 2b. Normalize legacy leadStatus without wiping any send dates or protected states
+  const rawLeadStatusBefore = String(next.leadStatus || '').trim().toLowerCase();
+  if (rawLeadStatusBefore === 'seen' && !next.isSeen) {
+    next.isSeen = true;
+    changed = true;
+  }
+  const normalizedStatus = normalizeLegacyLeadStatus(next.leadStatus, next);
+  if (next.leadStatus && next.leadStatus !== normalizedStatus) {
+    next.leadStatus = normalizedStatus;
+    changed = true;
+  }
+
   // 3. Reconcile followupCount with any logged followup*SentDate
   let fuCount = typeof next.followupCount === 'number' && !Number.isNaN(next.followupCount) ? next.followupCount : 0;
   if (normDateStr(next.followup3SentDate)) {
@@ -387,6 +404,7 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
       rawStatus === 'dispatched' ||
       rawStatus === 'sent' ||
       rawStatus === 'mockup_sent' ||
+      rawLeadStatus === 'contacted' ||
       rawLeadStatus === 'waiting_reply' ||
       rawLeadStatus === 'seen' ||
       normDmSentAt ||
@@ -449,6 +467,9 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
       changed = true;
     }
 
+    const isProtectedOrTerminal =
+      isProtectedPostReplyStatus(next.leadStatus) || isTerminalLeadStatus(next.leadStatus);
+
     if (next.cadenceStatus !== 'cancelled') {
       if (!next.dmSent) {
         next.dmSent = true;
@@ -467,18 +488,19 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
           next.cadenceStatus = 'completed';
           changed = true;
         }
-        if (next.leadStatus !== 'replied' && next.leadStatus !== 'completed') {
-          next.leadStatus = 'completed';
+        // Auto-Close Guard: only 'contacted' / 'uncontacted' transitions to 'closed_no_reply' after D14
+        if (!isProtectedOrTerminal && next.leadStatus !== 'closed_no_reply') {
+          next.leadStatus = 'closed_no_reply';
           changed = true;
         }
       } else {
-        if (!next.isCompleted && next.leadStatus !== 'replied' && next.leadStatus !== 'completed') {
+        if (!next.isCompleted && !isProtectedOrTerminal) {
           if (next.cadenceStatus !== 'running') {
             next.cadenceStatus = 'running';
             changed = true;
           }
-          if (!next.leadStatus || next.leadStatus === 'not_sent') {
-            next.leadStatus = next.isSeen ? 'seen' : 'waiting_reply';
+          if (!next.leadStatus || next.leadStatus === 'uncontacted') {
+            next.leadStatus = 'contacted';
             changed = true;
           }
         }

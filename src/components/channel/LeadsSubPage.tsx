@@ -98,6 +98,12 @@ import { extractCleanEmail } from '../../utils/dataRepair';
 import { playWarningChime } from '../../utils/soundEffects';
 import { getLeadEvidenceCount } from '../../utils/evidenceStorage';
 import { EvidenceViewerModal } from '../EvidenceViewerModal';
+import {
+  CADENCE_STATUS_LABELS,
+  getHostileSuppressedMatch,
+  normalizeLegacyLeadStatus,
+  validateD0SpecificFact,
+} from '../../utils/salesPipeline';
 
 interface LeadsSubPageProps {
   channel: MultiChannelType;
@@ -414,6 +420,23 @@ function SortableLeadRow({
               ✉️ Email Default
             </span>
           )}
+          {(() => {
+            const norm = normalizeLegacyLeadStatus(lead.leadStatus, lead);
+            if (norm === 'uncontacted') return null;
+            const style =
+              norm === 'hostile'
+                ? 'bg-rose-500/20 text-rose-200 border-rose-500/40'
+                : norm === 'rejected' || norm === 'closed_no_reply'
+                ? 'bg-slate-800 text-slate-300 border-white/10'
+                : norm === 'contacted'
+                ? 'bg-sky-500/15 text-sky-300 border-sky-500/30'
+                : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30';
+            return (
+              <span className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold font-mono border ${style}`}>
+                {CADENCE_STATUS_LABELS[norm]}
+              </span>
+            );
+          })()}
         </div>
       </td>
 
@@ -610,6 +633,7 @@ export function LeadsSubPage({
   // Prompt Modal State
   const [editingPromptLead, setEditingPromptLead] = useState<ChannelLead | null>(null);
   const [rawPromptText, setRawPromptText] = useState('');
+  const [promptD0Fact, setPromptD0Fact] = useState('');
   const [copiedPrompt, setCopiedPrompt] = useState(false);
   const [pastedPrompt, setPastedPrompt] = useState(false);
   const [promptPasteError, setPromptPasteError] = useState<string | null>(null);
@@ -867,6 +891,7 @@ export function LeadsSubPage({
       (lead.customPitch && lead.customPitch !== lead.initialDM ? lead.customPitch : '') ||
       '';
     setRawPromptText(initialRawPrompt);
+    setPromptD0Fact(lead.D0_Specific_Fact || '');
     setCopiedPrompt(false);
     setPastedPrompt(false);
     setPromptPasteError(null);
@@ -980,6 +1005,7 @@ export function LeadsSubPage({
     if (!editingPromptLead) return;
 
     const trimmedPrompt = rawPromptText.trim();
+    const trimmedFact = promptD0Fact.trim();
     const updated = leads.map((l) => {
       if (l.id === editingPromptLead.id) {
         return {
@@ -987,6 +1013,7 @@ export function LeadsSubPage({
           prompt: trimmedPrompt || undefined,
           leadAnalysis: trimmedPrompt || undefined,
           analysisSavedAt: trimmedPrompt ? new Date().toISOString() : undefined,
+          D0_Specific_Fact: trimmedFact || undefined,
           customPitch:
             !trimmedPrompt && l.customPitch && l.customPitch !== l.initialDM
               ? l.initialDM || ''
@@ -1275,6 +1302,20 @@ export function LeadsSubPage({
         }
       );
 
+      const hostileMatch = getHostileSuppressedMatch({
+        name: businessName,
+        link: rawUrl,
+        platformLink: rawUrl,
+        email: detectedEmail,
+        facebook: detectedFb,
+        instagram: channel === 'instagram' ? rawUrl : undefined,
+      });
+
+      if (hostileMatch) {
+        duplicateCount++;
+        continue;
+      }
+
       if (duplicateFb || duplicateEmail || duplicateUrl || normCheck.hasMatch) {
         // If matched to an active lead in THIS workspace, merge metadata cleanly WITHOUT resetting sent dates
         const activeTarget =
@@ -1495,6 +1536,24 @@ export function LeadsSubPage({
         activeInstagram: channel === 'instagram' ? leads : undefined,
       }
     );
+
+    const hostileMatch = getHostileSuppressedMatch({
+      name: businessName,
+      city: trimmedCity,
+      link: rawPrimaryLink,
+      platformLink: rawPrimaryLink,
+      email: emailField,
+      facebook: facebookField,
+      instagram: instagramField,
+    });
+
+    if (hostileMatch) {
+      playWarningChime();
+      setManualError({
+        message: `Permanent Suppression Blocked: "${hostileMatch.name}" (${hostileMatch.id}) is marked HOSTILE and blocked across both channels.`,
+      });
+      return;
+    }
 
     if (existingDup || normDup.hasMatch) {
       playWarningChime();
@@ -2107,6 +2166,40 @@ export function LeadsSubPage({
                 placeholder="Paste or edit the raw strategy prompt / Gemini lead analysis..."
                 className="w-full h-64 min-h-[180px] p-3.5 rounded-xl bg-slate-950/80 border border-white/10 text-xs text-slate-100 font-mono placeholder-slate-600 leading-relaxed focus:outline-none focus:border-indigo-500 resize-y overflow-y-auto [overflow-anchor:none]"
               />
+
+              {/* D0 Specific Fact Guard Input */}
+              {(() => {
+                const factCheck = validateD0SpecificFact(promptD0Fact);
+                return (
+                  <div
+                    className={`rounded-xl border p-3 space-y-1.5 ${
+                      factCheck.allowed
+                        ? 'border-emerald-500/30 bg-emerald-950/15'
+                        : 'border-amber-500/35 bg-amber-950/15'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-mono font-bold text-slate-200">
+                        D0 Specific Fact (Required for D0 Send)
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          factCheck.allowed ? 'text-emerald-300' : 'text-amber-300'
+                        }`}
+                      >
+                        {factCheck.allowed ? 'Verifiable element present' : factCheck.reason}
+                      </span>
+                    </div>
+                    <input
+                      type="text"
+                      value={promptD0Fact}
+                      onChange={(e) => setPromptD0Fact(e.target.value)}
+                      placeholder="e.g. Linktree PDF menu in bio takes 3 taps and has 4.7 rating on Google"
+                      className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Footer */}

@@ -99,11 +99,14 @@ export const VideoScriptModal: React.FC<VideoScriptModalProps> = ({
       patch.followup3Date = lead.followup3Date || addCadenceDays(sentStr, 14);
       patch.followupCount = lead.followupCount ?? 0;
       patch.cadenceStatus = 'running';
-      patch.leadStatus = lead.isSeen ? 'seen' : 'waiting_reply';
+      patch.leadStatus = 'contacted';
     }
     if (field === 'repliedSendIt' && nextVal) {
       patch.leadStatus = 'replied';
+      patch.reply_date = lead.reply_date || getLocalTodayStr();
       patch.repliedAt = nowIso;
+      patch.cadenceStatus = 'completed';
+      patch.isCompleted = true;
     }
     if (field === 'liveLinkSent' && nextVal) {
       patch.isCompleted = true;

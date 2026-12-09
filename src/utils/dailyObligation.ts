@@ -180,6 +180,7 @@ function resolveEffectiveInitialDate(lead: ChannelLead): string | null {
       rawStatus === 'dispatched' ||
       rawStatus === 'sent' ||
       rawStatus === 'mockup_sent' ||
+      rawLeadStatus === 'contacted' ||
       rawLeadStatus === 'waiting_reply' ||
       rawLeadStatus === 'seen' ||
       normDmSentAt ||
@@ -228,7 +229,18 @@ function countFollowupsDueForDate(leads: ChannelLead[], dateStr: string): number
     if (!lead || lead.cadenceStatus === 'cancelled' || lead.cadenceStatus === 'completed') {
       continue;
     }
-    if (lead.isCompleted || lead.leadStatus === 'replied' || lead.leadStatus === 'completed') {
+    if (
+      lead.isCompleted ||
+      lead.permanent_suppression ||
+      lead.leadStatus === 'replied' ||
+      lead.leadStatus === 'mockup_requested' ||
+      lead.leadStatus === 'mockup_building' ||
+      lead.leadStatus === 'mockup_delivered' ||
+      lead.leadStatus === 'client' ||
+      lead.leadStatus === 'closed_no_reply' ||
+      lead.leadStatus === 'rejected' ||
+      lead.leadStatus === 'hostile'
+    ) {
       continue;
     }
 
@@ -250,6 +262,7 @@ function countFollowupsDueForDate(leads: ChannelLead[], dateStr: string): number
         rawStatus === 'dispatched' ||
         rawStatus === 'sent' ||
         rawStatus === 'mockup_sent' ||
+        rawLeadStatus === 'contacted' ||
         rawLeadStatus === 'waiting_reply' ||
         rawLeadStatus === 'seen' ||
         fuCount > 0
@@ -349,7 +362,17 @@ export function computeOpenObligationSnapshot(
 
   // Due D0 IG leads
   const igDueCount = activeInstagram.filter((l) => {
-    if (l.isCompleted || l.cadenceStatus === 'cancelled' || l.initialSentDate) return false;
+    if (
+      l.isCompleted ||
+      l.permanent_suppression ||
+      l.leadStatus === 'hostile' ||
+      l.leadStatus === 'rejected' ||
+      l.leadStatus === 'replied' ||
+      l.cadenceStatus === 'cancelled' ||
+      l.initialSentDate
+    ) {
+      return false;
+    }
     if (!l.scheduledDate) return false;
     const sd = toLocalDateString(l.scheduledDate);
     if (!sd) return false;
@@ -361,7 +384,17 @@ export function computeOpenObligationSnapshot(
 
   // Due D0 Combined leads (Email due <= normDate, FB due on normDate & warmed)
   const combinedDueCount = activeCombined.filter((l) => {
-    if (l.isCompleted || l.cadenceStatus === 'cancelled' || l.initialSentDate) return false;
+    if (
+      l.isCompleted ||
+      l.permanent_suppression ||
+      l.leadStatus === 'hostile' ||
+      l.leadStatus === 'rejected' ||
+      l.leadStatus === 'replied' ||
+      l.cadenceStatus === 'cancelled' ||
+      l.initialSentDate
+    ) {
+      return false;
+    }
     if (!l.scheduledDate) return false;
     const sd = toLocalDateString(l.scheduledDate);
     if (!sd) return false;
@@ -756,6 +789,7 @@ export function getLeadWaveRank(lead: ChannelLead, todayStr = getLocalTodayDateS
       rawStatus === 'dispatched' ||
       rawStatus === 'sent' ||
       rawStatus === 'mockup_sent' ||
+      rawLeadStatus === 'contacted' ||
       rawLeadStatus === 'waiting_reply' ||
       rawLeadStatus === 'seen' ||
       fuCount > 0

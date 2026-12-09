@@ -186,8 +186,15 @@ export function hasLeadSentHistory(lead: Partial<ChannelLead>): boolean {
       rawStatus === 'dispatched' ||
       rawStatus === 'sent' ||
       rawStatus === 'mockup_sent' ||
+      rawLeadStatus === 'contacted' ||
       rawLeadStatus === 'waiting_reply' ||
       rawLeadStatus === 'seen' ||
+      rawLeadStatus === 'replied' ||
+      rawLeadStatus === 'mockup_requested' ||
+      rawLeadStatus === 'mockup_building' ||
+      rawLeadStatus === 'mockup_delivered' ||
+      rawLeadStatus === 'client' ||
+      rawLeadStatus === 'closed_no_reply' ||
       (typeof lead.followupCount === 'number' && lead.followupCount > 0)
   );
 }
@@ -506,9 +513,16 @@ export function mergeLeadIntoExisting(
     isArchived: false,
     lifecycle: 'active',
     cadenceStatus:
-      existing.cadenceStatus === 'cancelled'
-        ? existing.cadenceStatus
-        : existing.isCompleted || existing.leadStatus === 'replied'
+      existing.cadenceStatus === 'cancelled' || existing.permanent_suppression || existing.leadStatus === 'hostile'
+        ? 'cancelled'
+        : existing.isCompleted ||
+          existing.leadStatus === 'replied' ||
+          existing.leadStatus === 'mockup_requested' ||
+          existing.leadStatus === 'mockup_building' ||
+          existing.leadStatus === 'mockup_delivered' ||
+          existing.leadStatus === 'client' ||
+          existing.leadStatus === 'closed_no_reply' ||
+          existing.leadStatus === 'rejected'
         ? 'completed'
         : 'running',
     possibleDuplicateOf: undefined,
@@ -542,7 +556,18 @@ export function getOrphanedCadences(
     if (!lead || lead.cadenceStatus === 'cancelled' || lead.cadenceStatus === 'completed') {
       continue;
     }
-    if (lead.isCompleted || lead.leadStatus === 'replied' || lead.leadStatus === 'completed') {
+    if (
+      lead.isCompleted ||
+      lead.permanent_suppression ||
+      lead.leadStatus === 'replied' ||
+      lead.leadStatus === 'mockup_requested' ||
+      lead.leadStatus === 'mockup_building' ||
+      lead.leadStatus === 'mockup_delivered' ||
+      lead.leadStatus === 'client' ||
+      lead.leadStatus === 'closed_no_reply' ||
+      lead.leadStatus === 'rejected' ||
+      lead.leadStatus === 'hostile'
+    ) {
       continue;
     }
     if (!hasLeadSentHistory(lead)) continue;
@@ -654,7 +679,16 @@ export function buildArchivedLeadState(
   return {
     ...baseArchived,
     cadenceStatus:
-      lead.isCompleted || lead.leadStatus === 'replied' || lead.leadStatus === 'completed'
+      lead.permanent_suppression || lead.leadStatus === 'hostile'
+        ? 'cancelled'
+        : lead.isCompleted ||
+          lead.leadStatus === 'replied' ||
+          lead.leadStatus === 'mockup_requested' ||
+          lead.leadStatus === 'mockup_building' ||
+          lead.leadStatus === 'mockup_delivered' ||
+          lead.leadStatus === 'client' ||
+          lead.leadStatus === 'closed_no_reply' ||
+          lead.leadStatus === 'rejected'
         ? 'completed'
         : 'running',
   };

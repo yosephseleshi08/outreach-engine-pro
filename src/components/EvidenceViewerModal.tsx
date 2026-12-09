@@ -22,6 +22,8 @@ import {
   deleteEvidenceImageFromLead,
   downloadEvidenceImage,
 } from '../utils/evidenceStorage';
+import { getLocalTodayDateString } from '../utils/dispatchLog';
+import { validateD8ProofFreshness } from '../utils/salesPipeline';
 
 interface EvidenceViewerModalProps {
   lead: ChannelLead | null;
@@ -48,6 +50,8 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
 
   const isProcessing = processingMode !== 'idle';
   const images = getLeadEvidenceImages(lead);
+  const todayStr = getLocalTodayDateString();
+  const d8ProofCheck = validateD8ProofFreshness(lead, todayStr);
 
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -161,6 +165,76 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           >
             <X className="w-5 h-5" />
           </button>
+        </div>
+
+        {/* D8 Stale Screenshot Guard Metadata Bar */}
+        <div
+          className={`p-3.5 rounded-2xl border space-y-2.5 ${
+            d8ProofCheck.allowed
+              ? 'border-emerald-500/30 bg-emerald-950/20'
+              : 'border-amber-500/35 bg-amber-950/20'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold flex items-center gap-2">
+              {d8ProofCheck.allowed ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="text-emerald-200">
+                    D8 Proof Fresh ({d8ProofCheck.ageDays}d old · captured {d8ProofCheck.capturedDate})
+                  </span>
+                </>
+              ) : (
+                <>
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span className="text-amber-200">{d8ProofCheck.reason}</span>
+                </>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateLead({
+                  ...lead,
+                  proof_captured_date: todayStr,
+                })
+              }
+              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold text-white border border-white/10 transition cursor-pointer"
+            >
+              Mark Captured Today ({todayStr})
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <label className="space-y-1 text-[11px] text-slate-400 font-mono">
+              <span>proof_captured_date (must be ≤ 7 days for D8)</span>
+              <input
+                type="date"
+                value={d8ProofCheck.capturedDate || ''}
+                onChange={(e) =>
+                  onUpdateLead({
+                    ...lead,
+                    proof_captured_date: e.target.value || undefined,
+                  })
+                }
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 tabular-nums focus:outline-none focus:border-purple-500"
+              />
+            </label>
+            <label className="space-y-1 text-[11px] text-slate-400 font-mono">
+              <span>proof_text (checked for seasonal keywords)</span>
+              <input
+                type="text"
+                value={lead.proof_text || ''}
+                onChange={(e) =>
+                  onUpdateLead({
+                    ...lead,
+                    proof_text: e.target.value || undefined,
+                  })
+                }
+                placeholder="e.g. Mobile takeout menu ordering flow"
+                className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-white/10 text-xs text-slate-100 focus:outline-none focus:border-purple-500"
+              />
+            </label>
+          </div>
         </div>
 
         {/* Error / Warning Notice */}

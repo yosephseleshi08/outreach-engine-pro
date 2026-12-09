@@ -10,6 +10,13 @@ import {
 export { addCadenceDays };
 import { appendDispatchEntry, resolveLeadDispatchChannel } from './dispatchLog';
 import { lockObligationOnFirstDispatch } from './dailyObligation';
+import {
+  isLeadOutOfAutomatedSequence,
+  isLeadPermanentlySuppressed,
+  isLeadSuppressedAcrossChannels,
+  isProtectedPostReplyStatus,
+  isTerminalLeadStatus,
+} from './salesPipeline';
 
 /**
  * Returns today's date formatted as YYYY-MM-DD strictly in user's local timezone
@@ -289,7 +296,10 @@ export function markInitialSent(lead: ChannelLead, sentDate = getLocalTodayStr()
     followup2Date: fu2,
     followup3Date: fu3,
     followupCount: 0,
-    leadStatus: lead.isSeen ? 'seen' : 'waiting_reply',
+    leadStatus:
+      isProtectedPostReplyStatus(lead.leadStatus) || isTerminalLeadStatus(lead.leadStatus)
+        ? lead.leadStatus
+        : 'contacted',
     cadenceStatus: 'running',
     cancelledReason: undefined,
     cancelledAt: undefined,
@@ -354,7 +364,10 @@ export function markFollowupSent(
       dispatchedAt: nowIso,
       status: 'dispatched',
       followupCount: 1,
-      leadStatus: lead.isSeen ? 'seen' : 'waiting_reply',
+      leadStatus:
+        isProtectedPostReplyStatus(lead.leadStatus) || isTerminalLeadStatus(lead.leadStatus)
+          ? lead.leadStatus
+          : 'contacted',
       cadenceStatus: 'running',
       isCompleted: false,
       dismissedDate: undefined,
@@ -369,14 +382,27 @@ export function markFollowupSent(
       dispatchedAt: nowIso,
       status: 'dispatched',
       followupCount: 2,
-      leadStatus: lead.isSeen ? 'seen' : 'waiting_reply',
+      leadStatus:
+        isProtectedPostReplyStatus(lead.leadStatus) || isTerminalLeadStatus(lead.leadStatus)
+          ? lead.leadStatus
+          : 'contacted',
       cadenceStatus: 'running',
       isCompleted: false,
       dismissedDate: undefined,
     };
   }
 
-  // Step 3: Final Day 14 touchpoint done - Archive / Complete
+  // Step 3: Final Day 14 touchpoint done - Auto-Close Guard applies ONLY to 'contacted' leads
+  const currentRawStatus = String(lead.leadStatus || '').trim().toLowerCase();
+  const shouldAutoClose =
+    !currentRawStatus ||
+    currentRawStatus === 'contacted' ||
+    currentRawStatus === 'uncontacted' ||
+    currentRawStatus === 'waiting_reply' ||
+    currentRawStatus === 'seen' ||
+    currentRawStatus === 'not_sent' ||
+    currentRawStatus === 'completed';
+
   return {
     ...lead,
     followup3SentDate: normSentDate,
@@ -384,7 +410,7 @@ export function markFollowupSent(
     dispatchedAt: nowIso,
     status: 'dispatched',
     followupCount: 3,
-    leadStatus: 'completed',
+    leadStatus: shouldAutoClose ? 'closed_no_reply' : lead.leadStatus,
     cadenceStatus: 'completed',
     isCompleted: true,
     completedAt: nowIso,
@@ -393,9 +419,10 @@ export function markFollowupSent(
 }
 
 /**
- * Cadence Transition: Mark lead as Replied.
+ * Cadence Transition: Mark lead as Replied and permanently exit automated sequences.
  */
 export function markLeadReplied(lead: ChannelLead): ChannelLead {
+  const todayStr = getLocalTodayStr();
   return {
     ...lead,
     leadStatus: 'replied',
@@ -403,31 +430,24 @@ export function markLeadReplied(lead: ChannelLead): ChannelLead {
     isCompleted: true,
     completedAt: new Date().toISOString(),
     repliedAt: new Date().toISOString(),
+    reply_date: lead.reply_date || todayStr,
+    reply_channel: lead.reply_channel || (lead.channel === 'instagram' ? 'instagram' : 'email'),
+    scheduledDate: undefined,
+    followup1Date: lead.followup1SentDate ? lead.followup1Date : undefined,
+    followup2Date: lead.followup2SentDate ? lead.followup2Date : undefined,
+    followup3Date: lead.followup3SentDate ? lead.followup3Date : undefined,
     dismissedDate: undefined,
   };
 }
 
 /**
- * Toggles the 'Seen' status for a lead while keeping follow-up timers active.
+ * Toggles the 'Seen' indicator for a lead while keeping follow-up timers and 'contacted' status intact.
  */
 export function toggleLeadSeen(lead: ChannelLead): ChannelLead {
   const nextSeen = !lead.isSeen;
-  let nextStatus = lead.leadStatus;
-
-  if (nextSeen) {
-    if (!lead.leadStatus || lead.leadStatus === 'waiting_reply') {
-      nextStatus = 'seen';
-    }
-  } else {
-    if (lead.leadStatus === 'seen') {
-      nextStatus = 'waiting_reply';
-    }
-  }
-
   return {
     ...lead,
     isSeen: nextSeen,
-    leadStatus: nextStatus,
   };
 }
 
@@ -471,6 +491,7 @@ export function getEffectiveInitialSentDate(lead: ChannelLead): string | null {
       rawStatus === 'dispatched' ||
       rawStatus === 'sent' ||
       rawStatus === 'mockup_sent' ||
+      rawLeadStatus === 'contacted' ||
       rawLeadStatus === 'waiting_reply' ||
       rawLeadStatus === 'seen' ||
       normDmSentAt ||
@@ -536,11 +557,8 @@ export function resolveLeadCadenceStep(
   const effectiveInitial = getEffectiveInitialSentDate(lead);
 
   if (
-    lead.cadenceStatus === 'cancelled' ||
-    lead.cadenceStatus === 'completed' ||
-    lead.isCompleted ||
-    lead.leadStatus === 'replied' ||
-    lead.leadStatus === 'completed'
+    isLeadOutOfAutomatedSequence(lead) ||
+    isLeadSuppressedAcrossChannels(lead)
   ) {
     const days = effectiveInitial ? Math.max(0, getDayDifference(today, effectiveInitial)) : 0;
     return {
@@ -569,6 +587,7 @@ export function resolveLeadCadenceStep(
       rawStatus === 'dispatched' ||
       rawStatus === 'sent' ||
       rawStatus === 'mockup_sent' ||
+      rawLeadStatus === 'contacted' ||
       rawLeadStatus === 'waiting_reply' ||
       rawLeadStatus === 'seen' ||
       fuCount > 0
@@ -731,7 +750,7 @@ export function revertInitialSent(lead: ChannelLead): ChannelLead {
     followup2Date: undefined,
     followup3Date: undefined,
     followupCount: 0,
-    leadStatus: 'not_sent',
+    leadStatus: 'uncontacted',
     isCompleted: false,
   };
 }
@@ -891,8 +910,8 @@ export function getWeeklyOutreachStats(
       }
     }
 
-    // 3. Replied leads
-    if (lead.leadStatus === 'replied') {
+    // 3. Replied & Post-Reply leads
+    if (isProtectedPostReplyStatus(lead.leadStatus) || Boolean(lead.reply_date || lead.repliedAt)) {
       repliesReceived++;
     }
 
@@ -1157,7 +1176,12 @@ export function shouldShowWarmupAlert(lead: ChannelLead): boolean {
   if (isEmailOnlyLead(lead)) {
     return false;
   }
-  if (lead.isWarmedUp || lead.warmupStatus === 'warmed' || lead.isCompleted || lead.leadStatus === 'replied' || lead.leadStatus === 'completed') {
+  if (
+    lead.isWarmedUp ||
+    lead.warmupStatus === 'warmed' ||
+    isLeadOutOfAutomatedSequence(lead) ||
+    isLeadSuppressedAcrossChannels(lead)
+  ) {
     return false;
   }
 
@@ -1223,13 +1247,14 @@ export function autoScheduleLeads(
     normalizeToLocalDateStr(startDateStr) || tomorrowStr
   );
 
-  // Preserve leads where initial outreach was already sent OR cadence was cancelled
+  // Preserve leads where initial outreach was already sent OR out of automated sequence
   const unsentLeads = leads.filter(
     (l) =>
       !l.initialSentDate &&
       !l.dmSent &&
       !l.dispatchedAt &&
-      l.cadenceStatus !== 'cancelled' &&
+      !isLeadOutOfAutomatedSequence(l) &&
+      !isLeadPermanentlySuppressed(l) &&
       !l.isArchived
   );
   const assignments: Record<string, string> = {};
@@ -1297,14 +1322,15 @@ export function getNextAvailableScheduleDate(
     normalizeToLocalDateStr(startDateStr) || tomorrowStr
   );
 
-  // Count scheduled unsent leads by date (excluding cancelled / archived)
+  // Count scheduled unsent leads by date (excluding cancelled / out-of-sequence / archived)
   const countsByDate: Record<string, number> = {};
   currentLeads.forEach((l) => {
     if (
       l.scheduledDate &&
       !l.initialSentDate &&
       !l.dmSent &&
-      l.cadenceStatus !== 'cancelled' &&
+      !isLeadOutOfAutomatedSequence(l) &&
+      !isLeadPermanentlySuppressed(l) &&
       !l.isArchived
     ) {
       countsByDate[l.scheduledDate] = (countsByDate[l.scheduledDate] || 0) + 1;

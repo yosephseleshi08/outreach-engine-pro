@@ -413,7 +413,7 @@ export function applySentDateRestore(): SentDateRestoreResult {
       followup3Date: fu3,
       followupCount: lead.followupCount ?? 0,
       leadStatus:
-        lead.leadStatus && lead.leadStatus !== 'not_sent' ? lead.leadStatus : 'waiting_reply',
+        lead.leadStatus && lead.leadStatus !== 'uncontacted' ? lead.leadStatus : 'contacted',
       cadenceStatus:
         lead.cadenceStatus === 'cancelled' ? ('cancelled' as const) : ('running' as const),
       restoredAt: nowIso,

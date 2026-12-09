@@ -190,6 +190,11 @@ export function restoreLeadsFromBackstage(
   const restoredLeads: ChannelLead[] = [];
 
   for (const archived of sortedToRestore) {
+    // Hostile permanent_suppression can NEVER be restored/revived
+    if (archived.permanent_suppression || archived.leadStatus === 'hostile') {
+      remainingBackstage.push(archived);
+      continue;
+    }
     const targetChannel = getNormalizedTargetChannel(archived);
     const targetList = targetChannel === 'instagram' ? instagramList : combinedList;
 
@@ -216,10 +221,20 @@ export function restoreLeadsFromBackstage(
 
     const resolvedVoiceType = getStrictVoiceTypeForId(assignedId.numericId, targetChannel);
 
+    const isPostReplyOrClosed =
+      cleanFields.isCompleted ||
+      cleanFields.leadStatus === 'replied' ||
+      cleanFields.leadStatus === 'mockup_requested' ||
+      cleanFields.leadStatus === 'mockup_building' ||
+      cleanFields.leadStatus === 'mockup_delivered' ||
+      cleanFields.leadStatus === 'client' ||
+      cleanFields.leadStatus === 'closed_no_reply' ||
+      cleanFields.leadStatus === 'rejected';
+
     const preservedCadenceStatus =
       cleanFields.cadenceStatus === 'cancelled'
         ? ('cancelled' as const)
-        : cleanFields.isCompleted || cleanFields.leadStatus === 'replied' || cleanFields.leadStatus === 'completed'
+        : isPostReplyOrClosed
         ? ('completed' as const)
         : ('running' as const);
 
