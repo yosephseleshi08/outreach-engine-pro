@@ -14,6 +14,7 @@ export interface ExecutionTierMeta {
 export interface EvaluateTierOptions {
   isSunday?: boolean;
   isFrozen?: boolean;
+  isPaused?: boolean;
   isPreLaunch?: boolean;
   isEmpty?: boolean;
   streakThreshold?: number;
@@ -33,7 +34,7 @@ export function evaluateExecutionTier(
   percentage: number | null,
   options?: EvaluateTierOptions
 ): ExecutionTier {
-  if (options?.isFrozen || options?.isSunday) return 'protected';
+  if (options?.isPaused || options?.isFrozen || options?.isSunday) return 'protected';
   if (options?.isPreLaunch) return 'pre_launch';
   if (options?.isEmpty || percentage === null) return 'empty';
 
@@ -55,6 +56,19 @@ export function getExecutionTierMeta(
   options?: EvaluateTierOptions
 ): ExecutionTierMeta {
   const tier = evaluateExecutionTier(percentage, options);
+
+  if (options?.isPaused) {
+    return {
+      tier: 'protected',
+      label: 'Paused / Protected',
+      shortLabel: 'Paused',
+      colorHex: '#6B7280',
+      dotClass: 'bg-slate-400',
+      badgeClass: 'bg-slate-500/20 text-slate-200 border-slate-400/45',
+      barClass: 'bg-slate-400',
+      cardBorderClass: 'border-slate-500/45 bg-slate-800/50 hover:border-slate-400/70',
+    };
+  }
 
   if (options?.isFrozen) {
     return {
@@ -154,7 +168,7 @@ export function getGradeablePercentage(
   capacityTarget: number,
   zeroState: ObligationZeroState
 ): number | null {
-  if (zeroState === 'rest' || zeroState === 'frozen') return 100;
+  if (zeroState === 'rest' || zeroState === 'frozen' || zeroState === 'paused') return 100;
   if (zeroState === 'pre_launch' || zeroState === 'empty') return null;
   if (capacityTarget <= 0) return null;
   return Math.min(100, Math.round((Math.max(0, actual) / capacityTarget) * 100));

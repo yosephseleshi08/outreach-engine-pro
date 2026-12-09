@@ -271,7 +271,7 @@ export type GlobalNavTab =
   | 'history'
   | 'backstage';
 
-export type DailyHistoryStatus = 'full' | 'partial' | 'zero' | 'sunday' | 'frozen' | 'pre_launch' | 'empty';
+export type DailyHistoryStatus = 'full' | 'partial' | 'zero' | 'sunday' | 'frozen' | 'paused' | 'pre_launch' | 'empty';
 
 export type ExecutionTier = 'elite' | 'partial' | 'critical' | 'protected' | 'pre_launch' | 'empty';
 
@@ -281,10 +281,16 @@ export interface DailyHistoryRecord {
   date: string; // 'YYYY-MM-DD'
   displayDate: string; // e.g. "Oct 26, 2026"
   dmsSent: number; // Actual verified dispatches on this date
-  dmsTarget: number; // Expected daily quota on this date (0 on Rest/Frozen days)
+  dmsTarget: number; // Expected daily quota on this date (0 on Rest/Frozen/Paused days)
   percentage: number; // Auditable completion % = Math.min(100, Math.round((actual / expected) * 100)) (100% if expected === 0)
   isSunday: boolean;
   isFrozen?: boolean;
+  isPaused?: boolean;
+  pauseReason?: string;
+  igPaused?: boolean;
+  combinedPaused?: boolean;
+  igPauseReason?: string;
+  combinedPauseReason?: string;
   status: DailyHistoryStatus;
   executionTier?: ExecutionTier;
   actualDispatched?: number;
@@ -561,7 +567,7 @@ export interface DispatchLogEntry {
 }
 
 export type ObligationStatus = 'open' | 'locked' | 'frozen';
-export type ObligationZeroState = 'normal' | 'rest' | 'frozen' | 'pre_launch' | 'empty';
+export type ObligationZeroState = 'normal' | 'rest' | 'frozen' | 'paused' | 'pre_launch' | 'empty';
 
 export interface DailyObligationSnapshot {
   date: string; // 'YYYY-MM-DD'
@@ -571,6 +577,12 @@ export interface DailyObligationSnapshot {
   expectedFollowups: number;
   isRestDay: boolean;
   isFrozenDay: boolean;
+  isPausedDay?: boolean;
+  pauseReason?: string;
+  igPaused?: boolean;
+  combinedPaused?: boolean;
+  igPauseReason?: string;
+  combinedPauseReason?: string;
   status: ObligationStatus;
   lockedAt?: string;
   frozenAt?: string;

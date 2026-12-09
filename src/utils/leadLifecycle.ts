@@ -10,6 +10,12 @@ import {
   toLocalDateString,
 } from './dispatchLog';
 import { appendDeletionLog } from './deletionLog';
+import {
+  isDatePaused,
+  isDatePausedForChannel,
+  PauseChannelKey,
+  resolvePauseChannel,
+} from './globalPause';
 
 export const PIPELINE_FREEZE_STORAGE_KEY = 'crm_pipeline_freeze_v1';
 export const COMBINED_LEADS_KEY = 'outreach_channel_leads_combined';
@@ -64,11 +70,13 @@ export function isDateFrozenDirect(dateStr: string): boolean {
 
 export function isCadenceRestDay(
   dateStr: string,
-  customFrozenCheck?: (d: string) => boolean
+  customFrozenCheck?: (d: string) => boolean,
+  channel?: PauseChannelKey
 ): boolean {
   const norm = toLocalDateString(dateStr);
   if (!norm) return false;
   if (isLocalSunday(norm)) return true;
+  if (channel ? isDatePausedForChannel(norm, channel) : isDatePaused(norm)) return true;
   return customFrozenCheck ? customFrozenCheck(norm) : isDateFrozenDirect(norm);
 }
 
@@ -78,11 +86,12 @@ export function isCadenceRestDay(
  */
 export function shiftDueDateOffRestDay(
   dateStr: string,
-  customFrozenCheck?: (d: string) => boolean
+  customFrozenCheck?: (d: string) => boolean,
+  channel?: PauseChannelKey
 ): string {
   let cursor = toLocalDateString(dateStr) || getLocalTodayDateString();
   let guard = 0;
-  while (isCadenceRestDay(cursor, customFrozenCheck) && guard < 31) {
+  while (isCadenceRestDay(cursor, customFrozenCheck, channel) && guard < 31) {
     cursor = addLocalDays(cursor, 1);
     guard++;
   }
@@ -100,7 +109,8 @@ export function shiftDueDateOffRestDay(
 export function addCadenceDays(
   startDateStr: string,
   cadenceDays: number,
-  customFrozenCheck?: (d: string) => boolean
+  customFrozenCheck?: (d: string) => boolean,
+  channel?: PauseChannelKey
 ): string {
   let cursor = toLocalDateString(startDateStr) || getLocalTodayDateString();
   if (cadenceDays <= 0) return cursor;
@@ -110,7 +120,7 @@ export function addCadenceDays(
   while (remaining > 0 && guard < 365) {
     cursor = addLocalDays(cursor, 1);
     guard++;
-    if (isCadenceRestDay(cursor, customFrozenCheck)) {
+    if (isCadenceRestDay(cursor, customFrozenCheck, channel)) {
       continue;
     }
     remaining--;
@@ -125,7 +135,8 @@ export function addCadenceDays(
 export function subtractCadenceDays(
   targetDateStr: string,
   cadenceDays: number,
-  customFrozenCheck?: (d: string) => boolean
+  customFrozenCheck?: (d: string) => boolean,
+  channel?: PauseChannelKey
 ): string {
   let cursor = toLocalDateString(targetDateStr) || getLocalTodayDateString();
   if (cadenceDays <= 0) return cursor;
@@ -135,7 +146,7 @@ export function subtractCadenceDays(
   while (remaining > 0 && guard < 365) {
     cursor = addLocalDays(cursor, -1);
     guard++;
-    if (isCadenceRestDay(cursor, customFrozenCheck)) {
+    if (isCadenceRestDay(cursor, customFrozenCheck, channel)) {
       continue;
     }
     remaining--;
@@ -150,7 +161,8 @@ export function subtractCadenceDays(
 export function getCadenceDaysElapsed(
   fromDateStr: string,
   toDateStr: string,
-  customFrozenCheck?: (d: string) => boolean
+  customFrozenCheck?: (d: string) => boolean,
+  channel?: PauseChannelKey
 ): number {
   const normFrom = toLocalDateString(fromDateStr);
   const normTo = toLocalDateString(toDateStr);
@@ -162,7 +174,7 @@ export function getCadenceDaysElapsed(
   while (cursor < normTo && guard < 1000) {
     cursor = addLocalDays(cursor, 1);
     guard++;
-    if (isCadenceRestDay(cursor, customFrozenCheck)) {
+    if (isCadenceRestDay(cursor, customFrozenCheck, channel)) {
       continue;
     }
     count++;
@@ -584,12 +596,13 @@ export function getOrphanedCadences(
     else if (lead.followup1SentDate) fuCount = Math.max(fuCount, 1);
     if (fuCount >= 3) continue;
 
+    const pauseCh = resolvePauseChannel(lead);
     const effectiveInitial =
       toLocalDateString(lead.initialSentDate) ||
       (fuCount > 0
         ? toLocalDateString(lead.dmSentAt) ||
-          (lead.followup1SentDate ? subtractCadenceDays(lead.followup1SentDate, 4) : null) ||
-          (lead.followup2SentDate ? subtractCadenceDays(lead.followup2SentDate, 8) : null) ||
+          (lead.followup1SentDate ? subtractCadenceDays(lead.followup1SentDate, 4, undefined, pauseCh) : null) ||
+          (lead.followup2SentDate ? subtractCadenceDays(lead.followup2SentDate, 8, undefined, pauseCh) : null) ||
           toLocalDateString(lead.dispatchDate) ||
           toLocalDateString(lead.dispatchedAt)
         : toLocalDateString(lead.dispatchDate) ||
@@ -597,20 +610,20 @@ export function getOrphanedCadences(
           toLocalDateString(lead.dispatchedAt)) ||
       today;
 
-    const daysElapsed = getCadenceDaysElapsed(effectiveInitial, today);
+    const daysElapsed = getCadenceDaysElapsed(effectiveInitial, today, undefined, pauseCh);
 
     let dueStep: 'D4' | 'D8' | 'D14' | null = null;
     let rawDue: string | undefined;
 
     if ((daysElapsed >= 14 && fuCount <= 2) || fuCount === 2) {
       dueStep = 'D14';
-      rawDue = lead.followup3Date || addCadenceDays(effectiveInitial, 14);
+      rawDue = lead.followup3Date || addCadenceDays(effectiveInitial, 14, undefined, pauseCh);
     } else if ((daysElapsed >= 8 && fuCount <= 1) || fuCount === 1) {
       dueStep = 'D8';
-      rawDue = lead.followup2Date || addCadenceDays(effectiveInitial, 8);
+      rawDue = lead.followup2Date || addCadenceDays(effectiveInitial, 8, undefined, pauseCh);
     } else {
       dueStep = 'D4';
-      rawDue = lead.followup1Date || addCadenceDays(effectiveInitial, 4);
+      rawDue = lead.followup1Date || addCadenceDays(effectiveInitial, 4, undefined, pauseCh);
     }
 
     if (!dueStep || !rawDue) continue;

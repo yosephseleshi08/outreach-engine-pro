@@ -70,6 +70,7 @@ import { getChannelLabel, getBlindRouteLink } from '../../utils/channelStorage';
 import { startWarmupCooldown, getLeadWarmupPlatform } from '../../utils/antiSpamLock';
 import { loadBackstageLeads, saveBackstageLeads } from '../../utils/backstageStorage';
 import { sortLeadsByWavePriority } from '../../utils/dailyObligation';
+import { getGlobalPauseState, resolvePauseChannel } from '../../utils/globalPause';
 import { TestLinkButton } from '../TestLinkButton';
 
 interface FollowupScheduleSubPageProps {
@@ -94,16 +95,26 @@ export function FollowupScheduleSubPage({
   const [replyModalLead, setReplyModalLead] = useState<ChannelLead | null>(null);
   const [adminOverrideEnabled, setAdminOverrideEnabled] = useState(false);
   const [backstageLeads, setBackstageLeads] = useState<ChannelLead[]>(() => loadBackstageLeads());
+  const [pauseState, setPauseState] = useState(() => getGlobalPauseState());
 
   useEffect(() => {
     const sync = () => setBackstageLeads(loadBackstageLeads());
+    const syncPause = () => setPauseState(getGlobalPauseState());
     window.addEventListener('backstage_leads_changed', sync);
+    window.addEventListener('global_pause_changed', syncPause);
     window.addEventListener('storage', sync);
+    window.addEventListener('storage', syncPause);
     return () => {
       window.removeEventListener('backstage_leads_changed', sync);
+      window.removeEventListener('global_pause_changed', syncPause);
       window.removeEventListener('storage', sync);
+      window.removeEventListener('storage', syncPause);
     };
   }, []);
+
+  const channelPauseKey = resolvePauseChannel(channel);
+  const channelPause = pauseState.channels[channelPauseKey];
+  const isChannelPaused = Boolean(channelPause?.isPaused);
 
   const todayStr = getLocalTodayStr();
 
@@ -307,10 +318,11 @@ export function FollowupScheduleSubPage({
 
   // 1. Sub-tab: DUE TODAY (Initial due today/overdue OR Day 4 due OR Day 8 due OR Day 14 due), sorted by wave priority D14->D8->D4->D0
   const dueTodayLeads = useMemo(
-    () =>
-      sortLeadsByWavePriority(
+    () => {
+      if (isChannelPaused) return [];
+      return sortLeadsByWavePriority(
         cadencePool.filter((l) => {
-          if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l)) return false;
+          if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, cadencePool)) return false;
           if (isLeadDismissedToday(l)) return false;
 
           const resolved = resolvedStepMap.get(l.id) ?? resolveLeadCadenceStep(l, todayStr);
@@ -329,8 +341,9 @@ export function FollowupScheduleSubPage({
           // Follow-ups due today or overdue (Day 4, Day 8, Day 14 — handles skipped days automatically)
           return resolved.isFollowupDue;
         })
-      ),
-    [cadencePool, resolvedStepMap, todayStr]
+      );
+    },
+    [cadencePool, resolvedStepMap, todayStr, isChannelPaused]
   );
 
   // 2. Sub-tab: DAY 4 (Kitchen Ticket PDF)
@@ -496,6 +509,23 @@ export function FollowupScheduleSubPage({
           )}
         </div>
       </div>
+
+      {/* Channel Pipeline Paused Banner */}
+      {isChannelPaused && (
+        <div className="rounded-2xl border border-slate-400/40 bg-slate-900/90 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <div className="flex items-start sm:items-center gap-2.5 text-slate-200">
+            <span className="px-2 py-0.5 rounded-full bg-slate-500/25 border border-slate-400/40 text-slate-200 font-mono font-bold shrink-0">
+              ⏸️ Pipeline Paused
+            </span>
+            <span>
+              {getChannelLabel(channel)} Vacation Clock is active{channelPause.reason ? ` (${channelPause.reason})` : ''}. Cadence queues for this channel are frozen until you resume {channel === 'instagram' ? 'Instagram' : 'Combined Outreach'}.
+            </span>
+          </div>
+          <span className="text-[11px] font-mono text-slate-400 shrink-0">
+            Paused since {channelPause.pauseStartDate || todayStr}
+          </span>
+        </div>
+      )}
 
       {/* Internal Sub-Tabs Navigation */}
       <div className="flex items-center gap-1.5 p-1 bg-slate-900 border border-white/10 rounded-xl overflow-x-auto no-scrollbar shadow-inner">

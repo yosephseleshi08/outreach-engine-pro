@@ -53,6 +53,12 @@ export interface DailyExecutionScore {
   percentageOrNull: number | null;
   isRestDay: boolean;
   isFrozen: boolean;
+  isPaused: boolean;
+  pauseReason?: string;
+  igPaused: boolean;
+  combinedPaused: boolean;
+  igPauseReason?: string;
+  combinedPauseReason?: string;
   tier: ExecutionTier;
   igActual: number;
   igExpected: number;
@@ -305,6 +311,42 @@ export function calculateDailyExecutionScore(
 
   const isRestDay = grade.isRestDay;
   const isFrozen = grade.isFrozenDay;
+  const isPaused = grade.isPausedDay;
+
+  if (isPaused) {
+    return {
+      date: targetDate,
+      actual: grade.actual,
+      expected: 0,
+      expectedTotal: 0,
+      capacityTarget: 0,
+      backlog: 0,
+      supplyGap: false,
+      removedMidDay: grade.removedMidDay,
+      zeroState: 'paused',
+      frozen: grade.frozen,
+      percentage: 100,
+      percentageOrNull: 100,
+      isRestDay: false,
+      isFrozen: false,
+      isPaused: true,
+      pauseReason: grade.pauseReason,
+      igPaused: true,
+      combinedPaused: true,
+      igPauseReason: grade.igPauseReason,
+      combinedPauseReason: grade.combinedPauseReason,
+      tier: 'protected',
+      igActual,
+      igExpected: 0,
+      combinedActual,
+      combinedExpected: 0,
+      initialCount,
+      followupCount,
+      shortfallReason: grade.pauseReason
+        ? `Paused / Protected · ${grade.pauseReason}`
+        : 'Paused / Protected · 100%',
+    };
+  }
 
   if (isFrozen) {
     return {
@@ -322,6 +364,11 @@ export function calculateDailyExecutionScore(
       percentageOrNull: 100,
       isRestDay: false,
       isFrozen: true,
+      isPaused: false,
+      igPaused: grade.igPaused,
+      combinedPaused: grade.combinedPaused,
+      igPauseReason: grade.igPauseReason,
+      combinedPauseReason: grade.combinedPauseReason,
       tier: 'protected',
       igActual,
       igExpected: 0,
@@ -349,6 +396,11 @@ export function calculateDailyExecutionScore(
       percentageOrNull: 100,
       isRestDay: true,
       isFrozen: false,
+      isPaused: false,
+      igPaused: grade.igPaused,
+      combinedPaused: grade.combinedPaused,
+      igPauseReason: grade.igPauseReason,
+      combinedPauseReason: grade.combinedPauseReason,
       tier: 'protected',
       igActual,
       igExpected: 0,
@@ -376,6 +428,11 @@ export function calculateDailyExecutionScore(
       percentageOrNull: null,
       isRestDay: false,
       isFrozen: false,
+      isPaused: false,
+      igPaused: grade.igPaused,
+      combinedPaused: grade.combinedPaused,
+      igPauseReason: grade.igPauseReason,
+      combinedPauseReason: grade.combinedPauseReason,
       tier: 'pre_launch',
       igActual: 0,
       igExpected: 0,
@@ -387,7 +444,15 @@ export function calculateDailyExecutionScore(
     };
   }
 
+  const igExpectedVal = grade.igPaused ? 0 : quota.igQuota;
+  const combinedExpectedVal = grade.combinedPaused ? 0 : quota.combinedQuota;
+
   if (grade.zeroState === 'empty') {
+    const emptyPauseNote = grade.igPaused
+      ? `IG Paused${grade.igPauseReason ? ` (${grade.igPauseReason})` : ''} · `
+      : grade.combinedPaused
+      ? `Combined Paused${grade.combinedPauseReason ? ` (${grade.combinedPauseReason})` : ''} · `
+      : '';
     return {
       date: targetDate,
       actual: 0,
@@ -403,27 +468,40 @@ export function calculateDailyExecutionScore(
       percentageOrNull: null,
       isRestDay: false,
       isFrozen: false,
+      isPaused: false,
+      pauseReason: grade.pauseReason,
+      igPaused: grade.igPaused,
+      combinedPaused: grade.combinedPaused,
+      igPauseReason: grade.igPauseReason,
+      combinedPauseReason: grade.combinedPauseReason,
       tier: 'empty',
       igActual: 0,
-      igExpected: quota.igQuota,
+      igExpected: igExpectedVal,
       combinedActual: 0,
-      combinedExpected: quota.combinedQuota,
+      combinedExpected: combinedExpectedVal,
       initialCount: 0,
       followupCount: 0,
-      shortfallReason: 'Pipeline Empty — Refill Required',
+      shortfallReason: `${emptyPauseNote}Pipeline Empty — Refill Required`,
     };
   }
 
   const pct = grade.percentage ?? 0;
+  const igSummary = grade.igPaused
+    ? `IG Paused${grade.igPauseReason ? ` (${grade.igPauseReason})` : ''}`
+    : `IG ${igActual}`;
+  const combSummary = grade.combinedPaused
+    ? `Combined Paused${grade.combinedPauseReason ? ` (${grade.combinedPauseReason})` : ''}`
+    : `Combined ${combinedActual}`;
+
   let shortfallReason = '';
   if (grade.actual >= grade.capacityTarget) {
     shortfallReason =
       grade.backlog > 0
-        ? `Daily cap met (${grade.actual}/${grade.capacityTarget}) · ${grade.backlog} remaining in backlog`
-        : `Target met: ${grade.actual}/${grade.capacityTarget} dispatches verified (IG ${igActual} · Combined ${combinedActual})`;
+        ? `Daily cap met (${grade.actual}/${grade.capacityTarget}) · ${grade.backlog} remaining in backlog (${igSummary} · ${combSummary})`
+        : `Target met: ${grade.actual}/${grade.capacityTarget} dispatches verified (${igSummary} · ${combSummary})`;
   } else {
     shortfallReason =
-      `Verified ${grade.actual}/${grade.capacityTarget} daily target (IG ${igActual} · Combined ${combinedActual})` +
+      `Verified ${grade.actual}/${grade.capacityTarget} daily target (${igSummary} · ${combSummary})` +
       (grade.supplyGap ? ' · Supply Gap' : '');
   }
 
@@ -442,11 +520,17 @@ export function calculateDailyExecutionScore(
     percentageOrNull: grade.percentage,
     isRestDay: false,
     isFrozen: false,
+    isPaused: false,
+    pauseReason: grade.pauseReason,
+    igPaused: grade.igPaused,
+    combinedPaused: grade.combinedPaused,
+    igPauseReason: grade.igPauseReason,
+    combinedPauseReason: grade.combinedPauseReason,
     tier: grade.tier,
     igActual,
-    igExpected: quota.igQuota,
+    igExpected: igExpectedVal,
     combinedActual,
-    combinedExpected: quota.combinedQuota,
+    combinedExpected: combinedExpectedVal,
     initialCount,
     followupCount,
     shortfallReason,
@@ -541,7 +625,7 @@ export function evaluateStreakStats(
   }
 
   const startBound = earliestDate && earliestDate <= todayStr ? earliestDate : todayStr;
-  const isTodayProtected = todayScore.isRestDay || todayScore.isFrozen;
+  const isTodayProtected = todayScore.isRestDay || todayScore.isFrozen || todayScore.isPaused;
   const isTodayQualified =
     !isTodayProtected &&
     todayScore.percentageOrNull !== null &&
@@ -560,7 +644,13 @@ export function evaluateStreakStats(
     const isTodayCursor = cursor === todayStr;
     const score = calculateDailyExecutionScore(cursor, leads, quota);
 
-    if (score.isRestDay || score.isFrozen || score.zeroState === 'pre_launch' || score.zeroState === 'empty') {
+    if (
+      score.isRestDay ||
+      score.isFrozen ||
+      score.isPaused ||
+      score.zeroState === 'pre_launch' ||
+      score.zeroState === 'empty'
+    ) {
       cursor = addDays(cursor, 1);
       continue;
     }
@@ -627,7 +717,13 @@ export function evaluateStreakStats(
     if (isPreLaunch) continue;
 
     const score = calculateDailyExecutionScore(dateStr, leads, quota);
-    if (score.isRestDay || score.isFrozen || score.zeroState === 'pre_launch' || score.zeroState === 'empty') {
+    if (
+      score.isRestDay ||
+      score.isFrozen ||
+      score.isPaused ||
+      score.zeroState === 'pre_launch' ||
+      score.zeroState === 'empty'
+    ) {
       continue;
     }
     if (score.percentageOrNull !== null) {

@@ -23,6 +23,7 @@ import {
 import { getLocalTodayStr } from '../utils/cadenceEngine';
 import { getSupplyGapBadgeMeta } from '../utils/executionTiers';
 import { getOrphanedCadences } from '../utils/leadLifecycle';
+import { PauseChannelKey } from '../utils/globalPause';
 
 interface ExecutiveDashboardProps {
   combinedLeads?: ChannelLead[];
@@ -34,6 +35,12 @@ interface ExecutiveDashboardProps {
   onNavigateToBackstage?: () => void;
   isFrozen?: boolean;
   onToggleFreeze?: () => void;
+  igPaused?: boolean;
+  igPauseReason?: string;
+  combinedPaused?: boolean;
+  combinedPauseReason?: string;
+  onRequestPauseChannel?: (channel: PauseChannelKey) => void;
+  onResumeChannelPause?: (channel: PauseChannelKey) => void;
 }
 
 export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
@@ -45,6 +52,12 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
   onNavigateToBackstage,
   isFrozen = false,
   onToggleFreeze,
+  igPaused = false,
+  igPauseReason,
+  combinedPaused = false,
+  combinedPauseReason,
+  onRequestPauseChannel,
+  onResumeChannelPause,
 }) => {
   const [quotaSettings, setQuotaSettings] = useState(() => getQuotaSettings());
   const [, setLedgerTick] = useState(0);
@@ -63,12 +76,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     window.addEventListener('ridge_daily_obligations_changed', handleLedgerChanged);
     window.addEventListener('backstage_leads_changed', handleLedgerChanged);
     window.addEventListener('crm_data_repaired', handleLedgerChanged);
+    window.addEventListener('global_pause_changed', handleLedgerChanged);
     return () => {
       window.removeEventListener('crm_quota_settings_changed', handleQuotaChanged);
       window.removeEventListener('ridge_dispatch_log_changed', handleLedgerChanged);
       window.removeEventListener('ridge_daily_obligations_changed', handleLedgerChanged);
       window.removeEventListener('backstage_leads_changed', handleLedgerChanged);
       window.removeEventListener('crm_data_repaired', handleLedgerChanged);
+      window.removeEventListener('global_pause_changed', handleLedgerChanged);
     };
   }, []);
 
@@ -102,6 +117,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       getExecutionTierMeta(todayScore.percentageOrNull, {
         isSunday: todayScore.isRestDay,
         isFrozen: todayScore.isFrozen,
+        isPaused: todayScore.isPaused,
         isEmpty: todayScore.zeroState === 'empty',
         isPreLaunch: todayScore.zeroState === 'pre_launch',
         streakMinPercent: quotaSettings.streakMinPercent,
@@ -217,20 +233,39 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
       {/* Executive Command Header */}
       <div className="rounded-3xl border border-white/10 bg-gradient-to-r from-slate-900 via-indigo-950/40 to-slate-900 p-6 backdrop-blur-xl shadow-2xl flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-bold uppercase tracking-wider text-indigo-400 font-mono">
               Executive Command Center
             </span>
-            <span className="text-[11px] font-bold px-2 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-mono">
-              Live Pipeline
-            </span>
+            {igPaused && combinedPaused ? (
+              <span className="text-[11px] font-bold px-2 py-0.5 rounded border border-slate-400/40 bg-slate-500/25 text-slate-200 font-mono">
+                ⏸️ All Channels Paused
+              </span>
+            ) : (
+              <>
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 font-mono">
+                  {igPaused || combinedPaused ? 'Partial Pipeline Active' : 'Live Pipeline'}
+                </span>
+                {igPaused && (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded border border-slate-400/40 bg-slate-500/25 text-slate-200 font-mono">
+                    ⏸️ IG Paused{igPauseReason ? ` · ${igPauseReason}` : ''}
+                  </span>
+                )}
+                {combinedPaused && (
+                  <span className="text-[11px] font-bold px-2 py-0.5 rounded border border-slate-400/40 bg-slate-500/25 text-slate-200 font-mono">
+                    ⏸️ Combined Paused{combinedPauseReason ? ` · ${combinedPauseReason}` : ''}
+                  </span>
+                )}
+              </>
+            )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-black text-white font-['Outfit'] mt-1">
             Outreach Engine Pro
           </h1>
           <p className="text-xs text-slate-400 mt-1 flex items-center gap-2 flex-wrap">
             <span className="text-indigo-300 font-semibold font-mono tabular-nums">
-              Daily Cap: {quotaSettings.dailyCapacity}/day ({quotaSettings.igQuota} IG · {quotaSettings.combinedQuota} Combined)
+              Daily Cap: {todayScore.capacityTarget}/day ({igPaused ? '0 IG Paused' : `${todayScore.igExpected} IG`} ·{' '}
+              {combinedPaused ? '0 Combined Paused' : `${todayScore.combinedExpected} Combined`})
             </span>
             <span>·</span>
             <span className="text-emerald-400 font-mono tabular-nums">
@@ -247,6 +282,52 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
 
         {/* Actions */}
         <div className="flex items-center gap-2.5 flex-wrap self-start md:self-auto">
+          {(onRequestPauseChannel || onResumeChannelPause) && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  igPaused
+                    ? onResumeChannelPause?.('instagram')
+                    : onRequestPauseChannel?.('instagram')
+                }
+                className={`px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center gap-1.5 active:scale-95 ${
+                  igPaused
+                    ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'border-pink-500/35 bg-pink-500/15 hover:bg-pink-500/25 text-pink-200 hover:text-white'
+                }`}
+                title={
+                  igPaused
+                    ? 'Resume Instagram and shift IG active due dates forward'
+                    : 'Pause ONLY Instagram cadences and warm-ups'
+                }
+              >
+                <span>{igPaused ? '▶️ Resume Instagram' : '⏸️ Pause Instagram'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  combinedPaused
+                    ? onResumeChannelPause?.('combined')
+                    : onRequestPauseChannel?.('combined')
+                }
+                className={`px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center gap-1.5 active:scale-95 ${
+                  combinedPaused
+                    ? 'border-emerald-500/45 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/30'
+                    : 'border-indigo-500/35 bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-200 hover:text-white'
+                }`}
+                title={
+                  combinedPaused
+                    ? 'Resume Combined Outreach and shift Combined active due dates forward'
+                    : 'Pause ONLY Combined Outreach (Email & FB) cadences'
+                }
+              >
+                <span>
+                  {combinedPaused ? '▶️ Resume Combined Outreach' : '⏸️ Pause Combined Outreach'}
+                </span>
+              </button>
+            </>
+          )}
           {onToggleFreeze && (
             <button
               type="button"
@@ -333,14 +414,14 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           </div>
           <div className="flex items-baseline gap-2 flex-wrap">
             <span className="text-3xl font-black text-white font-mono tabular-nums">
-              {todayScore.isRestDay || todayScore.isFrozen
+              {todayScore.isRestDay || todayScore.isFrozen || todayScore.isPaused
                 ? '100%'
                 : todayScore.zeroState === 'empty'
                 ? 'Empty'
                 : `${dmProgressPercent}%`}
             </span>
             <span className="text-xs font-bold text-slate-300 font-mono tabular-nums">
-              {todayScore.isRestDay || todayScore.isFrozen
+              {todayScore.isRestDay || todayScore.isFrozen || todayScore.isPaused
                 ? '(Rest / Protected)'
                 : todayScore.zeroState === 'empty'
                 ? '— Refill Required'
@@ -369,12 +450,30 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           </div>
           {/* Channel Allocation Breakdown + Backlog / Supply Gap pills */}
           <div className="flex items-center justify-between text-[11px] font-mono text-slate-400 pt-0.5 tabular-nums flex-wrap gap-1.5">
-            <span className="text-pink-400" title="Instagram Sent Today">
-              IG: {igSentToday}/{quotaSettings.igQuota}
-            </span>
-            <span className="text-indigo-400" title="Combined Outreach (Email & FB) Sent Today">
-              Combined: {combinedSentToday}/{quotaSettings.combinedQuota}
-            </span>
+            {igPaused ? (
+              <span
+                className="px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-bold"
+                title={igPauseReason ? `Instagram Paused: ${igPauseReason}` : 'Instagram quota paused'}
+              >
+                ⏸️ IG: Paused (0/0)
+              </span>
+            ) : (
+              <span className="text-pink-400" title="Instagram Sent Today">
+                IG: {igSentToday}/{todayScore.igExpected}
+              </span>
+            )}
+            {combinedPaused ? (
+              <span
+                className="px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-bold"
+                title={combinedPauseReason ? `Combined Paused: ${combinedPauseReason}` : 'Combined quota paused'}
+              >
+                ⏸️ Combined: Paused (0/0)
+              </span>
+            ) : (
+              <span className="text-indigo-400" title="Combined Outreach (Email & FB) Sent Today">
+                Combined: {combinedSentToday}/{todayScore.combinedExpected}
+              </span>
+            )}
             <div className="flex items-center gap-1.5">
               {todayScore.backlog > 0 && (
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
@@ -428,6 +527,12 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           <div className="text-[11px] text-slate-400">
             {isFrozen
               ? '❄️ Pipeline Frozen (100% Streak Protected)'
+              : igPaused && combinedPaused
+              ? '⏸️ All Outreach Paused (100% Streak Protected)'
+              : igPaused
+              ? `⏸️ IG Paused (0/0) · Hit Combined (${todayScore.combinedExpected}/day) to protect streak`
+              : combinedPaused
+              ? `⏸️ Combined Paused (0/0) · Hit IG (${todayScore.igExpected}/day) to protect streak`
               : isTodaySunday
               ? '🌿 Sunday Rest Day (100% Protected)'
               : streakStats.atRiskReason
@@ -504,9 +609,17 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                           {item.icon}
                         </div>
                         <div>
-                          <span className="font-bold text-sm text-slate-100 font-['Outfit'] block">
-                            {item.label}
-                          </span>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-sm text-slate-100 font-['Outfit']">
+                              {item.label}
+                            </span>
+                            {((item.channel === 'instagram' && igPaused) ||
+                              (item.channel === 'combined' && combinedPaused)) && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-mono font-bold">
+                                ⏸️ Paused
+                              </span>
+                            )}
+                          </div>
                           <span className="text-[10px] text-slate-500 font-mono">
                             {getChannelLabel(item.channel)} Workspace
                           </span>
@@ -575,7 +688,13 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                   {totalMockups}
                 </td>
                 <td className="py-4 px-4 text-right text-xs text-slate-400 font-mono">
-                  All Channels Active
+                  {igPaused && combinedPaused
+                    ? 'All Channels Paused'
+                    : igPaused
+                    ? 'IG Paused · Combined Active'
+                    : combinedPaused
+                    ? 'Combined Paused · IG Active'
+                    : 'All Channels Active'}
                 </td>
               </tr>
             </tbody>

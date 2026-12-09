@@ -17,6 +17,13 @@ import {
   isProtectedPostReplyStatus,
   isTerminalLeadStatus,
 } from './salesPipeline';
+import {
+  isChannelPauseActive,
+  isDatePaused,
+  isDatePausedForChannel,
+  PauseChannelKey,
+  resolvePauseChannel,
+} from './globalPause';
 
 /**
  * Returns today's date formatted as YYYY-MM-DD strictly in user's local timezone
@@ -149,10 +156,14 @@ export function addDays(dateStr: string, days: number): string {
  * Example (with no freeze days):
  * - Day 0: 2026-11-27 (Fri) -> Day 4: 2026-12-02, Day 8: 2026-12-07, Day 14: 2026-12-14
  */
-export function addWorkingDays(startDateStr: string, workingDays: number): string {
+export function addWorkingDays(
+  startDateStr: string,
+  workingDays: number,
+  channel?: PauseChannelKey
+): string {
   const normStart = normalizeToLocalDateStr(startDateStr) || getLocalTodayStr();
   if (workingDays <= 0) {
-    return shiftDueDateOffRestDay(normStart);
+    return shiftDueDateOffRestDay(normStart, undefined, channel);
   }
 
   let cursor = normStart;
@@ -162,7 +173,8 @@ export function addWorkingDays(startDateStr: string, workingDays: number): strin
   while (remaining > 0 && guard < 365) {
     cursor = addDays(cursor, 1);
     guard++;
-    if (!isLocalSunday(cursor) && !isDateFrozenDirect(cursor)) {
+    const paused = channel ? isDatePausedForChannel(cursor, channel) : isDatePaused(cursor);
+    if (!isLocalSunday(cursor) && !isDateFrozenDirect(cursor) && !paused) {
       remaining--;
     }
   }
@@ -174,16 +186,19 @@ export function addWorkingDays(startDateStr: string, workingDays: number): strin
  * Calculates Day 4, Day 8, and Day 14 follow-up dates from a Day 0 start date
  * using working days (skipping Sundays and any Freeze Days).
  */
-export function calculateCadenceFollowupDates(day0DateStr: string): {
+export function calculateCadenceFollowupDates(
+  day0DateStr: string,
+  channel?: PauseChannelKey
+): {
   followup1Date: string;
   followup2Date: string;
   followup3Date: string;
 } {
   const norm = normalizeToLocalDateStr(day0DateStr) || getLocalTodayStr();
   return {
-    followup1Date: addWorkingDays(norm, 4),
-    followup2Date: addWorkingDays(norm, 8),
-    followup3Date: addWorkingDays(norm, 14),
+    followup1Date: addWorkingDays(norm, 4, channel),
+    followup2Date: addWorkingDays(norm, 8, channel),
+    followup3Date: addWorkingDays(norm, 14, channel),
   };
 }
 
@@ -266,7 +281,7 @@ export function markInitialSent(lead: ChannelLead, sentDate = getLocalTodayStr()
   const existingFu1 = normalizeToLocalDateStr(lead.followup1Date);
   const existingFu2 = normalizeToLocalDateStr(lead.followup2Date);
   const existingFu3 = normalizeToLocalDateStr(lead.followup3Date);
-  const calculated = calculateCadenceFollowupDates(normSentDate);
+  const calculated = calculateCadenceFollowupDates(normSentDate, resolvePauseChannel(lead));
   const fu1 = existingFu1 || calculated.followup1Date;
   const fu2 = existingFu2 || calculated.followup2Date;
   const fu3 = existingFu3 || calculated.followup3Date;
@@ -557,6 +572,7 @@ export function resolveLeadCadenceStep(
   const effectiveInitial = getEffectiveInitialSentDate(lead);
 
   if (
+    isChannelPauseActive(resolvePauseChannel(lead)) ||
     isLeadOutOfAutomatedSequence(lead) ||
     isLeadSuppressedAcrossChannels(lead)
   ) {
@@ -727,7 +743,7 @@ export const isDay3FollowupDue = isDay4FollowupDue;
  */
 export function setDay3Reminder(lead: ChannelLead, daysAhead = 4): ChannelLead {
   const baseDate = getLeadBaseContactDate(lead);
-  const reminderDate = addWorkingDays(baseDate, daysAhead);
+  const reminderDate = addWorkingDays(baseDate, daysAhead, resolvePauseChannel(lead));
   return {
     ...lead,
     followup1Date: reminderDate,
@@ -1173,6 +1189,9 @@ export function isLeadDispatchLocked(lead: ChannelLead, referenceDateStr = getLo
  * - On normal weekdays: show warm-up alert for leads scheduled for today or overdue
  */
 export function shouldShowWarmupAlert(lead: ChannelLead): boolean {
+  if (isChannelPauseActive(resolvePauseChannel(lead))) {
+    return false;
+  }
   if (isEmailOnlyLead(lead)) {
     return false;
   }
@@ -1240,11 +1259,14 @@ export function autoScheduleLeads(
 ): ChannelLead[] {
   // Quota definition: Instagram = 6/day, Combined Outreach = 4/day
   const dailyQuota = channel === 'instagram' ? 6 : 4;
+  const pauseChannel = resolvePauseChannel(channel);
 
   // Starts TOMORROW by default, shifted off Sundays & frozen days
   const tomorrowStr = addDays(getLocalTodayStr(), 1);
   let cursorDateStr = shiftDueDateOffRestDay(
-    normalizeToLocalDateStr(startDateStr) || tomorrowStr
+    normalizeToLocalDateStr(startDateStr) || tomorrowStr,
+    undefined,
+    pauseChannel
   );
 
   // Preserve leads where initial outreach was already sent OR out of automated sequence
@@ -1262,7 +1284,7 @@ export function autoScheduleLeads(
   let currentSlotCount = 0;
 
   for (const lead of unsentLeads) {
-    const safeDate = shiftDueDateOffRestDay(cursorDateStr);
+    const safeDate = shiftDueDateOffRestDay(cursorDateStr, undefined, pauseChannel);
     if (safeDate !== cursorDateStr) {
       cursorDateStr = safeDate;
       currentSlotCount = 0;
@@ -1272,7 +1294,7 @@ export function autoScheduleLeads(
     currentSlotCount++;
 
     if (currentSlotCount >= dailyQuota) {
-      cursorDateStr = shiftDueDateOffRestDay(addDays(cursorDateStr, 1));
+      cursorDateStr = shiftDueDateOffRestDay(addDays(cursorDateStr, 1), undefined, pauseChannel);
       currentSlotCount = 0;
     }
   }
@@ -1282,7 +1304,7 @@ export function autoScheduleLeads(
     const emailOnly = isEmailOnlyLead(lead);
 
     if (assignments[lead.id]) {
-      const followupDates = calculateCadenceFollowupDates(assignments[lead.id]);
+      const followupDates = calculateCadenceFollowupDates(assignments[lead.id], pauseChannel);
       return {
         ...lead,
         scheduledDate: assignments[lead.id],
@@ -1316,10 +1338,13 @@ export function getNextAvailableScheduleDate(
   startDateStr?: string
 ): string {
   const dailyQuota = channel === 'instagram' ? 6 : 4;
+  const pauseChannel = resolvePauseChannel(channel);
 
   const tomorrowStr = addDays(getLocalTodayStr(), 1);
   let cursorDateStr = shiftDueDateOffRestDay(
-    normalizeToLocalDateStr(startDateStr) || tomorrowStr
+    normalizeToLocalDateStr(startDateStr) || tomorrowStr,
+    undefined,
+    pauseChannel
   );
 
   // Count scheduled unsent leads by date (excluding cancelled / out-of-sequence / archived)
@@ -1340,12 +1365,12 @@ export function getNextAvailableScheduleDate(
   let guard = 0;
   while (guard < 365) {
     guard++;
-    cursorDateStr = shiftDueDateOffRestDay(cursorDateStr);
+    cursorDateStr = shiftDueDateOffRestDay(cursorDateStr, undefined, pauseChannel);
     const count = countsByDate[cursorDateStr] || 0;
     if (count < dailyQuota) {
       return cursorDateStr;
     }
-    cursorDateStr = shiftDueDateOffRestDay(addDays(cursorDateStr, 1));
+    cursorDateStr = shiftDueDateOffRestDay(addDays(cursorDateStr, 1), undefined, pauseChannel);
   }
   return cursorDateStr;
 }

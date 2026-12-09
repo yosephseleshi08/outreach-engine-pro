@@ -123,6 +123,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
     window.addEventListener('crm_quota_settings_changed', refreshAudit);
     window.addEventListener('backstage_leads_changed', refreshAudit);
     window.addEventListener('pipeline_freeze_changed', refreshAudit);
+    window.addEventListener('global_pause_changed', refreshAudit);
     window.addEventListener('ridge_dispatch_log_changed', refreshAudit);
     window.addEventListener('ridge_daily_obligations_changed', refreshAudit);
     window.addEventListener('crm_data_repaired', refreshAudit);
@@ -130,6 +131,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
       window.removeEventListener('crm_quota_settings_changed', refreshAudit);
       window.removeEventListener('backstage_leads_changed', refreshAudit);
       window.removeEventListener('pipeline_freeze_changed', refreshAudit);
+      window.removeEventListener('global_pause_changed', refreshAudit);
       window.removeEventListener('ridge_dispatch_log_changed', refreshAudit);
       window.removeEventListener('ridge_daily_obligations_changed', refreshAudit);
       window.removeEventListener('crm_data_repaired', refreshAudit);
@@ -197,10 +199,21 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
         return false;
       }
       if (filterStatus === 'all') return true;
-      if (filterStatus === 'sunday') return record.isSunday || Boolean(record.isFrozen);
+      if (filterStatus === 'sunday') {
+        return (
+          record.isSunday ||
+          Boolean(record.isFrozen) ||
+          Boolean(record.isPaused) ||
+          Boolean(record.igPaused) ||
+          Boolean(record.combinedPaused) ||
+          record.status === 'paused'
+        );
+      }
       if (
         record.isSunday ||
         record.isFrozen ||
+        record.isPaused ||
+        record.status === 'paused' ||
         record.status === 'pre_launch' ||
         record.status === 'empty' ||
         record.executionTier === 'empty'
@@ -278,15 +291,27 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
     const isEmpty = record.status === 'empty' || record.executionTier === 'empty' || record.zeroState === 'empty';
     const isPreLaunch = record.status === 'pre_launch' || record.executionTier === 'pre_launch';
 
+    const isPausedDay = Boolean(record.isPaused || record.status === 'paused');
+
     const tierMeta = getExecutionTierMeta(isEmpty || isPreLaunch ? null : record.percentage, {
       isSunday: record.isSunday,
       isFrozen: record.isFrozen || record.status === 'frozen',
+      isPaused: isPausedDay,
       isPreLaunch,
       isEmpty,
       streakThreshold: quotaSettings.streakThreshold,
       streakMinPercent: quotaSettings.streakMinPercent,
     });
 
+    if (isPausedDay) {
+      const reasonSuffix = record.pauseReason ? ` · Reason: ${record.pauseReason}` : '';
+      return {
+        ...tierMeta,
+        label: 'Paused / Protected',
+        icon: <span className="text-xs">⏸️</span>,
+        desc: `Global Pause active · Expected 0 · 100% streak protected${reasonSuffix}`,
+      };
+    }
     if (record.status === 'frozen' || record.isFrozen) {
       return {
         ...tierMeta,
@@ -320,8 +345,14 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
       };
     }
 
+    const igPart = record.igPaused
+      ? `IG Paused${record.igPauseReason ? ` (${record.igPauseReason})` : ''}`
+      : `IG ${igActual}/${igExpected}`;
+    const combPart = record.combinedPaused
+      ? `Combined Paused${record.combinedPauseReason ? ` (${record.combinedPauseReason})` : ''}`
+      : `Combined ${combActual}/${combExpected}`;
     const fraction = `${actual}/${capacityTarget}${backlog > 0 ? ` (+${backlog} backlog)` : ''}`;
-    const splitLine = `IG ${igActual}/${igExpected} · Combined ${combActual}/${combExpected}`;
+    const splitLine = `${igPart} · ${combPart}`;
     const reason = record.shortfallReason || splitLine;
 
     if (tierMeta.tier === 'elite') {
@@ -512,7 +543,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
           </div>
           <div className="mt-3 flex items-baseline gap-2 flex-wrap">
             <span className="text-3xl font-black text-white font-mono tabular-nums">
-              {todayAuditScore.isRestDay || todayAuditScore.isFrozen
+              {todayAuditScore.isRestDay || todayAuditScore.isFrozen || todayAuditScore.isPaused
                 ? '100%'
                 : todayAuditScore.zeroState === 'empty'
                 ? 'Empty'
@@ -521,7 +552,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                 : `${todayAuditScore.percentage}%`}
             </span>
             <span className="text-xs text-indigo-300 font-mono font-bold tabular-nums">
-              {todayAuditScore.isRestDay || todayAuditScore.isFrozen
+              {todayAuditScore.isPaused
+                ? 'Paused / Protected'
+                : todayAuditScore.isRestDay || todayAuditScore.isFrozen
                 ? 'Protected 100%'
                 : todayAuditScore.zeroState === 'empty'
                 ? 'Refill Needed'
@@ -530,6 +563,22 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             {todayAuditScore.backlog > 0 && (
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200 border border-indigo-500/30 font-mono font-bold">
                 +{todayAuditScore.backlog} backlog
+              </span>
+            )}
+            {todayAuditScore.igPaused && !todayAuditScore.isPaused && (
+              <span
+                className="text-[10px] px-1.5 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40 font-mono font-bold"
+                title={todayAuditScore.igPauseReason ? `IG Pause Reason: ${todayAuditScore.igPauseReason}` : 'Instagram outreach paused'}
+              >
+                ⏸️ IG: Paused
+              </span>
+            )}
+            {todayAuditScore.combinedPaused && !todayAuditScore.isPaused && (
+              <span
+                className="text-[10px] px-1.5 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40 font-mono font-bold"
+                title={todayAuditScore.combinedPauseReason ? `Combined Pause Reason: ${todayAuditScore.combinedPauseReason}` : 'Combined outreach paused'}
+              >
+                ⏸️ Combined: Paused
               </span>
             )}
           </div>
@@ -566,7 +615,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-[#6B7280]" />
-              <span>Protected 100%</span>
+              <span>Paused / Protected 100%</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded-full bg-slate-600" />
@@ -600,13 +649,16 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             const backlog = day.backlog ?? 0;
             const isEmpty = day.status === 'empty' || day.executionTier === 'empty';
             const isPreLaunch = day.status === 'pre_launch';
-            const supplyGapMeta = getSupplyGapBadgeMeta(Boolean(day.supplyGap) && !day.isSunday && !day.isFrozen && !isEmpty && !isPreLaunch);
+            const isPausedDay = Boolean(day.isPaused || day.status === 'paused');
+            const supplyGapMeta = getSupplyGapBadgeMeta(Boolean(day.supplyGap) && !day.isSunday && !day.isFrozen && !isPausedDay && !isEmpty && !isPreLaunch);
 
             const borderStyle = isSelected
               ? 'border-indigo-400 ring-2 ring-indigo-400/20 bg-indigo-500/10'
               : statusMeta.cardBorderClass;
 
-            const tooltipText = day.isSunday
+            const tooltipText = isPausedDay
+              ? `${day.displayDate}: Paused / Protected · 100%${day.pauseReason ? ` (${day.pauseReason})` : ''}`
+              : day.isSunday
               ? `${day.displayDate}: Sunday Rest Day · Protected 100%`
               : day.isFrozen
               ? `${day.displayDate}: Pipeline Frozen · Protected 100%`
@@ -640,12 +692,14 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                       className="text-sm font-bold font-mono tabular-nums"
                       style={{
                         color:
-                          day.isSunday || day.isFrozen || isPreLaunch
+                          isPausedDay || day.isSunday || day.isFrozen || isPreLaunch
                             ? '#ffffff'
                             : statusMeta.colorHex,
                       }}
                     >
-                      {day.isSunday
+                      {isPausedDay
+                        ? 'Paused'
+                        : day.isSunday
                         ? 'Rest'
                         : day.isFrozen
                         ? 'Frozen'
@@ -656,14 +710,19 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                         : `${day.percentage}%`}
                     </span>
                     <span className="text-[10px] text-slate-300 font-mono tabular-nums">
-                      {day.isSunday || day.isFrozen
+                      {isPausedDay || day.isSunday || day.isFrozen
                         ? '100%'
                         : isPreLaunch || isEmpty
                         ? '—'
                         : `${actual}/${capacityTarget}`}
                     </span>
                   </div>
-                  {!day.isSunday && !day.isFrozen && !isPreLaunch && (
+                  {isPausedDay && (
+                    <div className="text-[9px] font-mono font-semibold text-slate-300 truncate mt-0.5">
+                      {day.pauseReason || 'Protected 100%'}
+                    </div>
+                  )}
+                  {!isPausedDay && !day.isSunday && !day.isFrozen && !isPreLaunch && (
                     <div
                       className="text-[9px] font-mono font-semibold truncate mt-0.5 flex items-center gap-1"
                       style={{ color: statusMeta.colorHex }}
@@ -674,6 +733,26 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                       )}
                       {supplyGapMeta && (
                         <span className="text-amber-300">· Gap</span>
+                      )}
+                    </div>
+                  )}
+                  {!isPausedDay && (day.igPaused || day.combinedPaused) && (
+                    <div className="mt-1 flex flex-wrap gap-1">
+                      {day.igPaused && (
+                        <span
+                          className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-slate-500/25 text-slate-200 border border-slate-400/40"
+                          title={day.igPauseReason ? `IG Paused · ${day.igPauseReason}` : 'Instagram Paused'}
+                        >
+                          IG: Paused
+                        </span>
+                      )}
+                      {day.combinedPaused && (
+                        <span
+                          className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-slate-500/25 text-slate-200 border border-slate-400/40"
+                          title={day.combinedPauseReason ? `Combined Paused · ${day.combinedPauseReason}` : 'Combined Outreach Paused'}
+                        >
+                          Combined: Paused
+                        </span>
                       )}
                     </div>
                   )}
@@ -803,7 +882,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                   : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              Rest Days
+              Rest &amp; Paused
             </button>
           </div>
         </div>
@@ -830,8 +909,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             filteredRecords.map((record) => {
               const statusMeta = getStatusDisplay(record);
               const isToday = record.date === todayStr;
+              const isPausedDay = Boolean(record.isPaused || record.status === 'paused');
               const supplyGapMeta = getSupplyGapBadgeMeta(
-                Boolean(record.supplyGap) && !record.isSunday && !record.isFrozen && record.status !== 'pre_launch' && record.status !== 'empty'
+                Boolean(record.supplyGap) && !record.isSunday && !record.isFrozen && !isPausedDay && record.status !== 'pre_launch' && record.status !== 'empty'
               );
               const removedMeta = getRemovedMidDayBadgeMeta(record.removedMidDay ?? 0);
 
@@ -857,6 +937,27 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                             Today
                           </span>
                         )}
+                        {isPausedDay && (
+                          <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40">
+                            Paused{record.pauseReason ? ` · ${record.pauseReason}` : ''}
+                          </span>
+                        )}
+                        {!isPausedDay && record.igPaused && (
+                          <span
+                            className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40"
+                            title={record.igPauseReason ? `Instagram Pause Reason: ${record.igPauseReason}` : 'Instagram cadence paused (quota 0/0 protected)'}
+                          >
+                            ⏸️ IG: Paused{record.igPauseReason ? ` · ${record.igPauseReason}` : ''}
+                          </span>
+                        )}
+                        {!isPausedDay && record.combinedPaused && (
+                          <span
+                            className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40"
+                            title={record.combinedPauseReason ? `Combined Pause Reason: ${record.combinedPauseReason}` : 'Combined Outreach paused (quota 0/0 protected)'}
+                          >
+                            ⏸️ Combined: Paused{record.combinedPauseReason ? ` · ${record.combinedPauseReason}` : ''}
+                          </span>
+                        )}
                         {supplyGapMeta && (
                           <span
                             className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${supplyGapMeta.badgeClass}`}
@@ -880,6 +981,33 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                           <span className="text-slate-500"> · {record.notes}</span>
                         )}
                       </div>
+                      {!record.isSunday && !record.isFrozen && record.status !== 'pre_launch' && (
+                        <div className="mt-1.5 flex items-center gap-2 flex-wrap text-[11px] font-mono">
+                          <span
+                            className={
+                              isPausedDay || record.igPaused
+                                ? 'px-2 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40 font-bold'
+                                : 'text-pink-300'
+                            }
+                          >
+                            {isPausedDay || record.igPaused
+                              ? `Instagram: Paused${record.igPauseReason ? ` (${record.igPauseReason})` : ''}`
+                              : `Instagram: ${record.igDispatched ?? 0}/${record.igExpected ?? quotaSettings.igQuota}`}
+                          </span>
+                          <span className="text-slate-600">·</span>
+                          <span
+                            className={
+                              isPausedDay || record.combinedPaused
+                                ? 'px-2 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40 font-bold'
+                                : 'text-indigo-300'
+                            }
+                          >
+                            {isPausedDay || record.combinedPaused
+                              ? `Combined: Paused${record.combinedPauseReason ? ` (${record.combinedPauseReason})` : ''}`
+                              : `Combined: ${record.combinedDispatched ?? 0}/${record.combinedExpected ?? quotaSettings.combinedQuota}`}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   </div>
 
@@ -921,6 +1049,16 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                     {statusMeta && (
                       <span className={`px-2.5 py-0.5 rounded text-xs font-bold border font-mono tabular-nums ${statusMeta.badgeClass}`}>
                         {statusMeta.label}
+                      </span>
+                    )}
+                    {inspectedRecord?.igPaused && !inspectedRecord?.isPaused && (
+                      <span className="px-2.5 py-0.5 rounded text-xs font-bold border font-mono bg-slate-500/25 text-slate-200 border-slate-400/40">
+                        ⏸️ IG: Paused{inspectedRecord.igPauseReason ? ` · ${inspectedRecord.igPauseReason}` : ''}
+                      </span>
+                    )}
+                    {inspectedRecord?.combinedPaused && !inspectedRecord?.isPaused && (
+                      <span className="px-2.5 py-0.5 rounded text-xs font-bold border font-mono bg-slate-500/25 text-slate-200 border-slate-400/40">
+                        ⏸️ Combined: Paused{inspectedRecord.combinedPauseReason ? ` · ${inspectedRecord.combinedPauseReason}` : ''}
                       </span>
                     )}
                   </div>

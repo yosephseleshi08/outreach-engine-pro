@@ -5,6 +5,12 @@ import {
   isTerminalLeadStatus,
   normalizeLegacyLeadStatus,
 } from './salesPipeline';
+import {
+  isDatePaused,
+  isDatePausedForChannel,
+  PauseChannelKey,
+  resolvePauseChannel,
+} from './globalPause';
 
 export const EMAIL_EXTRACT_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/;
 
@@ -213,9 +219,10 @@ function addLocalCalendarDays(dateStr: string, days: number): string {
   return `${y}-${m}-${d}`;
 }
 
-function isFrozenOrSundayDate(dateStr: string): boolean {
+function isFrozenOrSundayDate(dateStr: string, channel?: PauseChannelKey): boolean {
   const [y, m, d] = dateStr.split('-').map(Number);
   if (new Date(y, m - 1, d).getDay() === 0) return true;
+  if (channel ? isDatePausedForChannel(dateStr, channel) : isDatePaused(dateStr)) return true;
   try {
     if (typeof localStorage === 'undefined') return false;
     const raw = localStorage.getItem('crm_pipeline_freeze_v1');
@@ -237,14 +244,18 @@ function isFrozenOrSundayDate(dateStr: string): boolean {
   return false;
 }
 
-function addLocalWorkingDays(dateStr: string, workingDays: number): string {
+function addLocalWorkingDays(
+  dateStr: string,
+  workingDays: number,
+  channel?: PauseChannelKey
+): string {
   let cursor = normDateStr(dateStr) || dateStr;
   let remaining = workingDays;
   let guard = 0;
   while (remaining > 0 && guard < 365) {
     cursor = addLocalCalendarDays(cursor, 1);
     guard++;
-    if (!isFrozenOrSundayDate(cursor)) {
+    if (!isFrozenOrSundayDate(cursor, channel)) {
       remaining--;
     }
   }
@@ -444,21 +455,22 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
           (normF3Date ? addLocalCalendarDays(normF3Date, -14) : undefined));
 
     if (inferredInitial) {
+      const pauseChannel = resolvePauseChannel(next);
       if (next.initialSentDate !== inferredInitial) {
         next.initialSentDate = inferredInitial;
         changed = true;
       }
 
       if (!normF1Date) {
-        next.followup1Date = addLocalWorkingDays(inferredInitial, 4);
+        next.followup1Date = addLocalWorkingDays(inferredInitial, 4, pauseChannel);
         changed = true;
       }
       if (!normF2Date) {
-        next.followup2Date = addLocalWorkingDays(inferredInitial, 8);
+        next.followup2Date = addLocalWorkingDays(inferredInitial, 8, pauseChannel);
         changed = true;
       }
       if (!normF3Date) {
-        next.followup3Date = addLocalWorkingDays(inferredInitial, 14);
+        next.followup3Date = addLocalWorkingDays(inferredInitial, 14, pauseChannel);
         changed = true;
       }
     }

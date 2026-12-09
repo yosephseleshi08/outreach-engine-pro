@@ -91,14 +91,17 @@ function buildAuditedHistoryRecord(
 ): DailyHistoryRecord {
   const isPreLaunch =
     score.zeroState === 'pre_launch' ||
-    (!score.isFrozen &&
+    (!score.isPaused &&
+      !score.isFrozen &&
       !score.isRestDay &&
       score.actual === 0 &&
       score.expectedTotal === 0 &&
       (!earliestDate || dateStr < earliestDate));
 
   let status: DailyHistoryStatus = 'zero';
-  if (score.isFrozen) {
+  if (score.isPaused) {
+    status = 'paused';
+  } else if (score.isFrozen) {
     status = 'frozen';
   } else if (score.isRestDay) {
     status = 'sunday';
@@ -122,6 +125,12 @@ function buildAuditedHistoryRecord(
     percentage: isPreLaunch || score.zeroState === 'empty' ? 0 : score.percentage,
     isSunday: score.isRestDay,
     isFrozen: score.isFrozen,
+    isPaused: score.isPaused,
+    pauseReason: score.pauseReason,
+    igPaused: score.igPaused,
+    combinedPaused: score.combinedPaused,
+    igPauseReason: score.igPauseReason,
+    combinedPauseReason: score.combinedPauseReason,
     status,
     executionTier: isPreLaunch ? 'pre_launch' : score.tier,
     actualDispatched: score.actual,
@@ -141,7 +150,15 @@ function buildAuditedHistoryRecord(
         ? 'Pre-Launch (Outreach Not Started)'
         : 'Pre-Launch (Prior to Kickoff)'
       : score.shortfallReason,
-    notes: score.isFrozen
+    notes: score.isPaused
+      ? score.pauseReason
+        ? `Paused / Protected — ${score.pauseReason}`
+        : 'Paused / Protected (100% Streak Immunity)'
+      : score.igPaused
+      ? `IG Paused${score.igPauseReason ? ` (${score.igPauseReason})` : ''}`
+      : score.combinedPaused
+      ? `Combined Paused${score.combinedPauseReason ? ` (${score.combinedPauseReason})` : ''}`
+      : score.isFrozen
       ? 'Pipeline Frozen (Protected 100%)'
       : score.isRestDay
       ? 'Sunday Rest Day (Protected 100%)'
@@ -180,11 +197,19 @@ export function migrateAndBackfillHistory(
     const isObligationFrozen = obligations[record.date]?.status === 'frozen';
 
     if (
-      !isObligationFrozen &&
+      (!isObligationFrozen || nextRecord.isPaused || nextRecord.igPaused || nextRecord.combinedPaused) &&
       (record.dmsSent !== nextRecord.dmsSent ||
         record.dmsTarget !== nextRecord.dmsTarget ||
         record.percentage !== nextRecord.percentage ||
         record.status !== nextRecord.status ||
+        record.isPaused !== nextRecord.isPaused ||
+        record.pauseReason !== nextRecord.pauseReason ||
+        record.igPaused !== nextRecord.igPaused ||
+        record.combinedPaused !== nextRecord.combinedPaused ||
+        record.igPauseReason !== nextRecord.igPauseReason ||
+        record.combinedPauseReason !== nextRecord.combinedPauseReason ||
+        record.igExpected !== nextRecord.igExpected ||
+        record.combinedExpected !== nextRecord.combinedExpected ||
         record.executionTier !== nextRecord.executionTier ||
         record.expectedQuota !== nextRecord.expectedQuota ||
         record.actualDispatched !== nextRecord.actualDispatched ||

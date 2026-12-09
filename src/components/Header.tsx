@@ -10,8 +10,11 @@ import {
   Settings,
   Trash2,
   TrendingUp,
+  PauseCircle,
+  Play,
 } from 'lucide-react';
 import { GlobalNavTab } from '../types';
+import { PauseChannelKey } from '../utils/globalPause';
 import { PWAInstallButton } from './PWAInstallButton';
 import { SettingsModal } from './SettingsModal';
 
@@ -26,6 +29,12 @@ interface HeaderProps {
   backstageCount?: number;
   isFrozen?: boolean;
   onToggleFreeze?: () => void;
+  igPaused?: boolean;
+  igPauseReason?: string;
+  combinedPaused?: boolean;
+  combinedPauseReason?: string;
+  onRequestPauseChannel?: (channel: PauseChannelKey) => void;
+  onResumeChannelPause?: (channel: PauseChannelKey) => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -39,8 +48,16 @@ export const Header: React.FC<HeaderProps> = ({
   backstageCount = 0,
   isFrozen = false,
   onToggleFreeze,
+  igPaused = false,
+  igPauseReason,
+  combinedPaused = false,
+  combinedPauseReason,
+  onRequestPauseChannel,
+  onResumeChannelPause,
 }) => {
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const allChannelsPaused = igPaused && combinedPaused;
+  const anyChannelPaused = igPaused || combinedPaused;
 
   const navButtons: {
     id: GlobalNavTab;
@@ -76,13 +93,15 @@ export const Header: React.FC<HeaderProps> = ({
       id: 'today',
       label: "Today's Schedule",
       icon: <CalendarDays className="w-4 h-4" />,
-      badge: isFrozen ? '❄️ Paused' : todayTaskCount,
-      badgeColor: isFrozen
+      badge: allChannelsPaused ? '⏸️ Paused' : isFrozen ? '❄️ Paused' : todayTaskCount,
+      badgeColor: allChannelsPaused
+        ? 'bg-slate-500/25 text-slate-200 border border-amber-500/40 font-bold'
+        : isFrozen
         ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 font-bold'
         : todayTaskCount > 0
         ? 'bg-amber-500 text-slate-950 font-black animate-pulse'
         : undefined,
-      colorClass: isFrozen ? 'text-cyan-400' : 'text-amber-400',
+      colorClass: allChannelsPaused ? 'text-amber-300' : isFrozen ? 'text-cyan-400' : 'text-amber-400',
     },
     {
       id: 'progress',
@@ -122,16 +141,32 @@ export const Header: React.FC<HeaderProps> = ({
       <header className="mb-6 rounded-2xl border border-white/10 bg-slate-900/80 p-4 sm:p-5 backdrop-blur-xl shadow-2xl shadow-black/50">
       <div className="flex flex-col gap-3.5">
         {/* Top Row: Brand Zone + Utility Controls */}
-        <div className="flex items-center justify-between gap-4">
+        <div className="flex items-center justify-between gap-4 flex-wrap">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-indigo-500/20 via-pink-500/20 to-sky-500/20 border border-white/10 flex items-center justify-center shadow-lg">
               <Layers className="w-5 h-5 text-indigo-400" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="text-xl font-black tracking-tight text-white font-['Outfit']">
                   Outreach Engine Pro
                 </h1>
+                {igPaused && (
+                  <span
+                    className="px-2 py-0.5 rounded-full bg-slate-500/25 border border-pink-500/40 text-pink-200 text-[10px] font-bold font-mono"
+                    title={igPauseReason ? `IG Pause Reason: ${igPauseReason}` : 'Instagram cadence paused'}
+                  >
+                    ⏸️ IG Paused{igPauseReason ? ` · ${igPauseReason}` : ''}
+                  </span>
+                )}
+                {combinedPaused && (
+                  <span
+                    className="px-2 py-0.5 rounded-full bg-slate-500/25 border border-indigo-500/40 text-indigo-200 text-[10px] font-bold font-mono"
+                    title={combinedPauseReason ? `Combined Pause Reason: ${combinedPauseReason}` : 'Combined Outreach cadence paused'}
+                  >
+                    ⏸️ Combined Paused{combinedPauseReason ? ` · ${combinedPauseReason}` : ''}
+                  </span>
+                )}
                 {isFrozen && (
                   <span className="px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 text-[10px] font-bold font-mono">
                     ❄️ Frozen
@@ -139,11 +174,57 @@ export const Header: React.FC<HeaderProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-400">
-                Multi-Channel Outreach & Sales Cadence Command Center
+                Multi-Channel Outreach &amp; Sales Cadence Command Center
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-2 md:hidden">
+          <div className="flex items-center gap-2 md:hidden flex-wrap justify-end">
+            {(onRequestPauseChannel || onResumeChannelPause) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    igPaused
+                      ? onResumeChannelPause?.('instagram')
+                      : onRequestPauseChannel?.('instagram')
+                  }
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 ${
+                    igPaused
+                      ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
+                      : 'border border-pink-500/35 bg-pink-500/15 text-pink-200'
+                  }`}
+                  title={
+                    igPaused
+                      ? 'Resume Instagram and shift IG due dates by paused days'
+                      : 'Pause ONLY Instagram cadences and IG warm-ups'
+                  }
+                >
+                  <span>{igPaused ? '▶️ Resume Instagram' : '⏸️ Pause Instagram'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    combinedPaused
+                      ? onResumeChannelPause?.('combined')
+                      : onRequestPauseChannel?.('combined')
+                  }
+                  className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 ${
+                    combinedPaused
+                      ? 'border border-emerald-500/40 bg-emerald-500/20 text-emerald-200'
+                      : 'border border-indigo-500/35 bg-indigo-500/15 text-indigo-200'
+                  }`}
+                  title={
+                    combinedPaused
+                      ? 'Resume Combined Outreach and shift Combined due dates by paused days'
+                      : 'Pause ONLY Combined Outreach (Email & FB) cadences'
+                  }
+                >
+                  <span>
+                    {combinedPaused ? '▶️ Resume Combined Outreach' : '⏸️ Pause Combined Outreach'}
+                  </span>
+                </button>
+              </>
+            )}
             {onToggleFreeze && (
               <button
                 type="button"
@@ -169,7 +250,63 @@ export const Header: React.FC<HeaderProps> = ({
             <PWAInstallButton />
           </div>
           {/* Desktop Utility */}
-          <div className="hidden md:flex items-center gap-2.5 shrink-0">
+          <div className="hidden md:flex items-center gap-2 flex-wrap justify-end">
+            {(onRequestPauseChannel || onResumeChannelPause) && (
+              <>
+                <button
+                  type="button"
+                  onClick={() =>
+                    igPaused
+                      ? onResumeChannelPause?.('instagram')
+                      : onRequestPauseChannel?.('instagram')
+                  }
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 active:scale-95 whitespace-nowrap ${
+                    igPaused
+                      ? 'border border-emerald-500/45 bg-emerald-500/20 text-emerald-200 shadow-md shadow-emerald-950/50 hover:bg-emerald-500/30'
+                      : 'border border-pink-500/35 bg-pink-500/15 text-pink-200 hover:text-white hover:border-pink-400/50 hover:bg-pink-500/25'
+                  }`}
+                  title={
+                    igPaused
+                      ? 'Resume Instagram: pushes ONLY Instagram active due dates forward automatically.'
+                      : 'Pause ONLY Instagram cadences and Instagram warm-ups (Combined Outreach keeps running).'
+                  }
+                >
+                  {igPaused ? (
+                    <Play className="w-3.5 h-3.5 text-emerald-300 fill-emerald-300" />
+                  ) : (
+                    <PauseCircle className="w-3.5 h-3.5 text-pink-300" />
+                  )}
+                  <span>{igPaused ? '▶️ Resume Instagram' : '⏸️ Pause Instagram'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    combinedPaused
+                      ? onResumeChannelPause?.('combined')
+                      : onRequestPauseChannel?.('combined')
+                  }
+                  className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 active:scale-95 whitespace-nowrap ${
+                    combinedPaused
+                      ? 'border border-emerald-500/45 bg-emerald-500/20 text-emerald-200 shadow-md shadow-emerald-950/50 hover:bg-emerald-500/30'
+                      : 'border border-indigo-500/35 bg-indigo-500/15 text-indigo-200 hover:text-white hover:border-indigo-400/50 hover:bg-indigo-500/25'
+                  }`}
+                  title={
+                    combinedPaused
+                      ? 'Resume Combined Outreach: pushes ONLY Combined (Email & FB) active due dates forward automatically.'
+                      : 'Pause ONLY Combined Outreach (Email & FB) cadences (Instagram keeps running).'
+                  }
+                >
+                  {combinedPaused ? (
+                    <Play className="w-3.5 h-3.5 text-emerald-300 fill-emerald-300" />
+                  ) : (
+                    <PauseCircle className="w-3.5 h-3.5 text-indigo-300" />
+                  )}
+                  <span>
+                    {combinedPaused ? '▶️ Resume Combined Outreach' : '⏸️ Pause Combined Outreach'}
+                  </span>
+                </button>
+              </>
+            )}
             {onToggleFreeze && (
               <button
                 type="button"
@@ -198,6 +335,9 @@ export const Header: React.FC<HeaderProps> = ({
               <span>Settings</span>
             </button>
             <PWAInstallButton />
+            {anyChannelPaused && !allChannelsPaused && (
+              <span className="sr-only">Channel-specific pause active</span>
+            )}
           </div>
         </div>
 

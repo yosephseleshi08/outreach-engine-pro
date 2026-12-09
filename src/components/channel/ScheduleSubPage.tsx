@@ -43,6 +43,7 @@ import {
   isLeadOutOfAutomatedSequence,
   isLeadSuppressedAcrossChannels,
 } from '../../utils/salesPipeline';
+import { getGlobalPauseState, resolvePauseChannel } from '../../utils/globalPause';
 
 interface ScheduleSubPageProps {
   channel: MultiChannelType;
@@ -53,6 +54,21 @@ interface ScheduleSubPageProps {
 export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPageProps) {
   const [scheduledBannerMsg, setScheduledBannerMsg] = useState<string | null>(null);
   const [showAutoScheduleModal, setShowAutoScheduleModal] = useState(false);
+  const [pauseState, setPauseState] = useState(() => getGlobalPauseState());
+
+  React.useEffect(() => {
+    const syncPause = () => setPauseState(getGlobalPauseState());
+    window.addEventListener('global_pause_changed', syncPause);
+    window.addEventListener('storage', syncPause);
+    return () => {
+      window.removeEventListener('global_pause_changed', syncPause);
+      window.removeEventListener('storage', syncPause);
+    };
+  }, []);
+
+  const channelPauseKey = resolvePauseChannel(channel);
+  const channelPause = pauseState.channels[channelPauseKey];
+  const isChannelPaused = Boolean(channelPause?.isPaused);
 
   // Bulk Schedule Uploader Modal state
   const [showBulkModal, setShowBulkModal] = useState(false);
@@ -427,6 +443,22 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
 
   return (
     <div className="space-y-6">
+      {isChannelPaused && (
+        <div className="rounded-2xl border border-slate-400/40 bg-slate-900/90 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2.5 text-slate-200">
+            <span className="px-2 py-0.5 rounded-full bg-slate-500/25 border border-slate-400/40 text-slate-200 font-mono font-bold shrink-0">
+              ⏸️ Pipeline Paused
+            </span>
+            <span>
+              {getChannelLabel(channel)} Vacation Clock active{channelPause.reason ? ` (${channelPause.reason})` : ''}. Scheduled dates for this channel are frozen and will automatically shift forward when you resume.
+            </span>
+          </div>
+          <span className="text-[11px] font-mono text-slate-400 shrink-0">
+            Since {channelPause.pauseStartDate || todayStr}
+          </span>
+        </div>
+      )}
+
       {/* Top Header & Actions */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>

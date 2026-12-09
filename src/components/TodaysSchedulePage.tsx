@@ -28,6 +28,7 @@ import {
   Bell,
   Zap,
   MessageSquare,
+  PauseCircle,
 } from 'lucide-react';
 import { ChannelLead, MultiChannelType } from '../types';
 import { QuickNoteModal } from './QuickNoteModal';
@@ -44,6 +45,11 @@ import {
   propagateHostileAcrossStores,
   validateD8ProofFreshness,
 } from '../utils/salesPipeline';
+import {
+  PauseChannelKey,
+  getCalendarDaysDiff,
+  resolvePauseChannel,
+} from '../utils/globalPause';
 import {
   recordTodayCompletion,
   calculateDailyExecutionScore,
@@ -116,6 +122,14 @@ interface TodaysSchedulePageProps {
   onNavigateToBackstage?: () => void;
   isFrozen?: boolean;
   onToggleFreeze?: () => void;
+  igPaused?: boolean;
+  igPauseReason?: string;
+  igPauseStartDate?: string;
+  combinedPaused?: boolean;
+  combinedPauseReason?: string;
+  combinedPauseStartDate?: string;
+  onRequestPauseChannel?: (channel: PauseChannelKey) => void;
+  onResumeChannelPause?: (channel: PauseChannelKey) => void;
 }
 
 export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
@@ -131,6 +145,13 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   onNavigateToBackstage,
   isFrozen = false,
   onToggleFreeze,
+  igPaused = false,
+  igPauseReason,
+  igPauseStartDate,
+  combinedPaused = false,
+  combinedPauseReason,
+  combinedPauseStartDate,
+  onResumeChannelPause,
 }) => {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [noteModalLead, setNoteModalLead] = useState<ChannelLead | null>(null);
@@ -251,6 +272,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     window.addEventListener('ridge_daily_obligations_changed', handleLedgerRefresh);
     window.addEventListener('backstage_leads_changed', handleLedgerRefresh);
     window.addEventListener('crm_data_repaired', handleLedgerRefresh);
+    window.addEventListener('global_pause_changed', handleLedgerRefresh);
     return () => {
       window.removeEventListener('crm_warmup_override_changed', handleOverrideChanged);
       window.removeEventListener('crm_quota_settings_changed', handleQuotaChanged);
@@ -258,6 +280,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
       window.removeEventListener('ridge_daily_obligations_changed', handleLedgerRefresh);
       window.removeEventListener('backstage_leads_changed', handleLedgerRefresh);
       window.removeEventListener('crm_data_repaired', handleLedgerRefresh);
+      window.removeEventListener('global_pause_changed', handleLedgerRefresh);
     };
   }, []);
 
@@ -436,38 +459,42 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   // it CANNOT be sent today. It automatically rolls over to tomorrow (the next dispatch day)
   // so the user can warm it up today in the Warm-Up queue!
   useEffect(() => {
+    if (isFrozen) return;
     const targetTomorrow = normalizeToLocalDateStr(getLocalTomorrowStr()) || getLocalTomorrowStr();
-    let igNeedsUpdate = false;
-    const nextIgLeads = instagramLeads.map((lead) => {
-      if (
-        lead.isCompleted ||
-        lead.isArchived ||
-        lead.cadenceStatus === 'cancelled' ||
-        resolveLeadCadenceStep(lead, todayStr).stageNumber !== 0
-      ) {
-        return lead;
-      }
-      const normScheduledDate = normalizeToLocalDateStr(lead.scheduledDate);
-      if (!normScheduledDate) return lead;
-      // If scheduled for today or overdue, but wasn't warmed up before today
-      if (normScheduledDate <= todayStr && !isLeadWarmedBeforeToday(lead, todayStr)) {
-        igNeedsUpdate = true;
-        const warmedToday = isLeadWarmedToday(lead, todayStr);
-        return {
-          ...lead,
-          scheduledDate: targetTomorrow,
-          warmupStatus: warmedToday ? ('warmed' as const) : ('locked' as const),
-          isWarmedUp: warmedToday,
-        };
-      }
-      return lead;
-    });
 
-    if (igNeedsUpdate) {
-      onUpdateInstagramLeads(nextIgLeads);
+    if (!igPaused) {
+      let igNeedsUpdate = false;
+      const nextIgLeads = instagramLeads.map((lead) => {
+        if (
+          lead.isCompleted ||
+          lead.isArchived ||
+          lead.cadenceStatus === 'cancelled' ||
+          resolveLeadCadenceStep(lead, todayStr).stageNumber !== 0
+        ) {
+          return lead;
+        }
+        const normScheduledDate = normalizeToLocalDateStr(lead.scheduledDate);
+        if (!normScheduledDate) return lead;
+        // If scheduled for today or overdue, but wasn't warmed up before today
+        if (normScheduledDate <= todayStr && !isLeadWarmedBeforeToday(lead, todayStr)) {
+          igNeedsUpdate = true;
+          const warmedToday = isLeadWarmedToday(lead, todayStr);
+          return {
+            ...lead,
+            scheduledDate: targetTomorrow,
+            warmupStatus: warmedToday ? ('warmed' as const) : ('locked' as const),
+            isWarmedUp: warmedToday,
+          };
+        }
+        return lead;
+      });
+
+      if (igNeedsUpdate) {
+        onUpdateInstagramLeads(nextIgLeads);
+      }
     }
 
-    if (onUpdateCombinedLeads) {
+    if (!combinedPaused && onUpdateCombinedLeads) {
       let combinedNeedsUpdate = false;
       const nextCombinedLeads = effectiveCombinedLeads.map((lead) => {
         if (
@@ -498,7 +525,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
         onUpdateCombinedLeads(nextCombinedLeads);
       }
     }
-  }, [todayStr]);
+  }, [todayStr, igPaused, combinedPaused, isFrozen]);
 
   // Pre-compute cadence step per lead once per leads/day change
   const resolvedStepByLeadKey = useMemo(() => {
@@ -516,6 +543,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     () =>
       sortLeadsByWavePriority(
         allLeads.filter((l) => {
+          const ch = resolvePauseChannel(l);
+          if ((ch === 'instagram' && igPaused) || (ch === 'combined' && combinedPaused)) {
+            return false;
+          }
           if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
             return false;
           }
@@ -530,7 +561,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           return isLeadWarmedBeforeToday(l, todayStr);
         })
       ),
-    [allLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive]
+    [allLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive, igPaused, combinedPaused]
   );
 
   // 3. Follow-Ups Due Today (advances automatically past skipped days)
@@ -538,6 +569,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     () =>
       sortLeadsByWavePriority(
         allLeads.filter((l) => {
+          const ch = resolvePauseChannel(l);
+          if ((ch === 'instagram' && igPaused) || (ch === 'combined' && combinedPaused)) {
+            return false;
+          }
           if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
             return false;
           }
@@ -546,7 +581,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           return resolved.isFollowupDue;
         })
       ),
-    [allLeads, resolvedStepByLeadKey, todayStr]
+    [allLeads, resolvedStepByLeadKey, todayStr, igPaused, combinedPaused]
   );
 
   const newDueTodayCount = newOutreachDueToday.length;
@@ -563,6 +598,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
       getExecutionTierMeta(todayAuditScore.percentageOrNull, {
         isSunday: todayAuditScore.isRestDay,
         isFrozen: todayAuditScore.isFrozen,
+        isPaused: todayAuditScore.isPaused,
         isPreLaunch: todayAuditScore.zeroState === 'pre_launch',
         isEmpty: todayAuditScore.zeroState === 'empty',
         streakThreshold: quotaSettings.streakThreshold,
@@ -586,6 +622,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   // Warm-Up Queue strictly strips time from scheduledDate and compares against tomorrowStr
   const warmUpToday = useMemo(() => {
     return allLeads.filter((lead) => {
+      const ch = resolvePauseChannel(lead);
+      if ((ch === 'instagram' && igPaused) || (ch === 'combined' && combinedPaused)) {
+        return false;
+      }
       if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead, allLeads) || lead.isArchived) {
         return false;
       }
@@ -599,12 +639,16 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           : toCleanDateStr(lead.scheduledDate);
       return normalizedDate === tomorrowStr && lead.warmupStatus !== 'warmed';
     });
-  }, [allLeads, tomorrowStr]);
+  }, [allLeads, tomorrowStr, igPaused, combinedPaused]);
 
   const warmupForTomorrowLeads = warmUpToday;
 
   const warmupCompletedCount = useMemo(() => {
     return allLeads.filter((lead) => {
+      const ch = resolvePauseChannel(lead);
+      if ((ch === 'instagram' && igPaused) || (ch === 'combined' && combinedPaused)) {
+        return false;
+      }
       if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead, allLeads) || lead.isArchived) {
         return false;
       }
@@ -612,7 +656,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
       const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
       return cleanScheduledDate === tomorrowStr && lead.warmupStatus === 'warmed';
     }).length;
-  }, [allLeads, tomorrowStr]);
+  }, [allLeads, tomorrowStr, igPaused, combinedPaused]);
 
   const warmupTotalNeeded = warmUpToday.length;
   const warmupTotalScheduled = warmupCompletedCount + warmupTotalNeeded;
@@ -726,14 +770,16 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
 
   // Channel Specific Lists for Dedicated Modals (Sorted strictly D14 -> D8 -> D4 -> D0)
   const todayIgLeads = useMemo(() => {
+    if (igPaused) return [];
     const filtered = instagramLeads.filter((l) => isStrictDispatchQueueEligible(l, false));
     return sortLeadsByWavePriority(filtered);
-  }, [instagramLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive]);
+  }, [instagramLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive, igPaused]);
 
   const todayCombinedLeads = useMemo(() => {
+    if (combinedPaused) return [];
     const filtered = effectiveCombinedLeads.filter((l) => isStrictDispatchQueueEligible(l, true));
     return sortLeadsByWavePriority(filtered);
-  }, [effectiveCombinedLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive]);
+  }, [effectiveCombinedLeads, resolvedStepByLeadKey, todayStr, warmupOverrideActive, combinedPaused]);
 
   // Quota and Stats: single-pass cadence resolution across every due lead in each dispatch queue
   const summarizeDispatchQueue = (leads: ChannelLead[], targetDate: string) => {
@@ -970,6 +1016,73 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
     warmupTotalScheduled,
     warmupPercent,
   ]);
+
+  // Full-Page Pause Screen ONLY when BOTH channels are paused simultaneously
+  if (igPaused && combinedPaused) {
+    const igStartRef = igPauseStartDate || todayStr;
+    const combStartRef = combinedPauseStartDate || todayStr;
+    const igElapsed = Math.max(0, getCalendarDaysDiff(todayStr, igStartRef));
+    const combElapsed = Math.max(0, getCalendarDaysDiff(todayStr, combStartRef));
+    return (
+      <div className="space-y-6 animate-in fade-in duration-200">
+        <div className="rounded-3xl border-2 border-slate-400/40 bg-gradient-to-r from-slate-900 via-slate-900/95 to-slate-950 p-6 sm:p-8 backdrop-blur-xl shadow-2xl">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
+            <div className="flex items-start gap-4">
+              <div className="w-14 h-14 rounded-2xl bg-slate-500/20 border border-slate-400/40 flex items-center justify-center text-slate-200 shadow-xl shadow-black/40 shrink-0">
+                <PauseCircle className="w-7 h-7 text-slate-300" />
+              </div>
+              <div className="space-y-2.5">
+                <div className="flex items-center gap-3 flex-wrap">
+                  <h1 className="text-2xl sm:text-3xl font-black text-white font-['Outfit']">
+                    ⏸️ Pipeline Paused (All Channels)
+                  </h1>
+                  <span className="px-3 py-1 rounded-full bg-slate-500/25 border border-slate-400/40 text-slate-200 text-xs font-mono font-bold flex items-center gap-1.5 shadow-sm">
+                    PAUSED / PROTECTED · STREAK 100% SAFE
+                  </span>
+                </div>
+                <p className="text-sm text-slate-300 max-w-2xl leading-relaxed">
+                  Both Instagram and Combined Outreach are paused. Today&apos;s Schedule and Warm-Up Progress are frozen so no new messages are queued and paused days never count against your streak or cadence deadlines.
+                </p>
+                <div className="flex flex-wrap items-center gap-3 pt-1 text-xs font-mono text-slate-400">
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-950/70 border border-white/10">
+                    Instagram: <strong className="text-pink-200">Since {igStartRef} (+{igElapsed}d)</strong>
+                    {igPauseReason ? ` · ${igPauseReason}` : ''}
+                  </span>
+                  <span className="px-2.5 py-1 rounded-lg bg-slate-950/70 border border-white/10">
+                    Combined: <strong className="text-indigo-200">Since {combStartRef} (+{combElapsed}d)</strong>
+                    {combinedPauseReason ? ` · ${combinedPauseReason}` : ''}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+              {onResumeChannelPause && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => onResumeChannelPause('instagram')}
+                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-bold text-xs shadow-xl shadow-emerald-950/60 transition cursor-pointer flex items-center justify-center gap-2 active:scale-95"
+                  >
+                    <Play className="w-4 h-4 fill-white" />
+                    <span>▶️ Resume Instagram</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onResumeChannelPause('combined')}
+                    className="px-5 py-3 rounded-2xl bg-gradient-to-r from-indigo-500 to-sky-600 hover:from-indigo-400 hover:to-sky-500 text-white font-bold text-xs shadow-xl shadow-indigo-950/60 transition cursor-pointer flex items-center justify-center gap-2 active:scale-95"
+                  >
+                    <Play className="w-4 h-4 fill-white" />
+                    <span>▶️ Resume Combined Outreach</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   // Dedicated Freeze Mode Screen
   if (isFrozen && !showFrozenOverride) {
@@ -1314,96 +1427,156 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
         {/* Action Directives Cards */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {/* Directive 1: Instagram Outreach */}
-          <div
-            className={`p-4 rounded-2xl border transition-all flex flex-col justify-between gap-3 ${
-              todayIgLeads.length > 0
-                ? 'border-pink-500/40 bg-pink-950/20 shadow-md'
-                : 'border-white/5 bg-slate-950/40 opacity-70'
-            }`}
-          >
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold font-['Outfit'] text-pink-300">
-                  <Instagram className="w-3.5 h-3.5 text-pink-400" />
-                  Instagram Dispatch
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                    todayIgLeads.length > 0
-                      ? 'bg-pink-500/20 text-pink-300 border border-pink-500/30'
-                      : 'bg-white/5 text-slate-400'
-                  }`}
-                >
-                  {todayIgLeads.length} Due
-                </span>
+          {igPaused ? (
+            <div className="p-4 rounded-2xl border border-slate-400/40 bg-slate-900/90 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold font-['Outfit'] text-slate-200">
+                    <Instagram className="w-3.5 h-3.5 text-pink-400" />
+                    Instagram Dispatch
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-mono font-bold">
+                    ⏸️ Pipeline Paused
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-snug">
+                  Instagram cadences frozen{igPauseReason ? ` (${igPauseReason})` : ''}. Since {igPauseStartDate || todayStr} (+
+                  {Math.max(0, getCalendarDaysDiff(todayStr, igPauseStartDate || todayStr))}d). Combined remains active.
+                </p>
               </div>
-              <p className="text-xs text-slate-300 leading-snug">
-                {todayIgLeads.length > 0
-                  ? `${igInitialDue} Initial DMs and ${igFollowupsDue} Follow-Ups scheduled for dispatch.`
-                  : 'All Instagram outreach tasks are finished for today.'}
-              </p>
+              {onResumeChannelPause && (
+                <button
+                  type="button"
+                  onClick={() => onResumeChannelPause('instagram')}
+                  className="w-full py-2 px-3 rounded-xl bg-emerald-600/80 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95"
+                >
+                  <Play className="w-3.5 h-3.5 fill-white" />
+                  <span>▶️ Resume Instagram</span>
+                </button>
+              )}
             </div>
-            {todayIgLeads.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setActiveModal('ig_leads')}
-                className="w-full py-2 px-3 rounded-xl bg-pink-600/80 hover:bg-pink-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95"
-              >
-                <span>⚡ Launch IG Outreach</span>
-                <ArrowRight className="w-3 h-3" />
-              </button>
-            ) : (
-              <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1 py-1">
-                <Check className="w-3.5 h-3.5" /> IG Dispatches Up to Date
-              </span>
-            )}
-          </div>
+          ) : (
+            <div
+              className={`p-4 rounded-2xl border transition-all flex flex-col justify-between gap-3 ${
+                todayIgLeads.length > 0
+                  ? 'border-pink-500/40 bg-pink-950/20 shadow-md'
+                  : 'border-white/5 bg-slate-950/40 opacity-70'
+              }`}
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-bold font-['Outfit'] text-pink-300">
+                    <Instagram className="w-3.5 h-3.5 text-pink-400" />
+                    Instagram Dispatch
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                      todayIgLeads.length > 0
+                        ? 'bg-pink-500/20 text-pink-300 border border-pink-500/30'
+                        : 'bg-white/5 text-slate-400'
+                    }`}
+                  >
+                    {todayIgLeads.length} Due
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-snug">
+                  {todayIgLeads.length > 0
+                    ? `${igInitialDue} Initial DMs and ${igFollowupsDue} Follow-Ups scheduled for dispatch.`
+                    : 'All Instagram outreach tasks are finished for today.'}
+                </p>
+              </div>
+              {todayIgLeads.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveModal('ig_leads')}
+                  className="w-full py-2 px-3 rounded-xl bg-pink-600/80 hover:bg-pink-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95"
+                >
+                  <span>⚡ Launch IG Outreach</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              ) : (
+                <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1 py-1">
+                  <Check className="w-3.5 h-3.5" /> IG Dispatches Up to Date
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Directive 2: Combined Outreach */}
-          <div
-            className={`p-4 rounded-2xl border transition-all flex flex-col justify-between gap-3 ${
-              todayCombinedLeads.length > 0
-                ? 'border-indigo-500/40 bg-indigo-950/20 shadow-md'
-                : 'border-white/5 bg-slate-950/40 opacity-70'
-            }`}
-          >
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="flex items-center gap-1.5 text-xs font-bold font-['Outfit'] text-indigo-300">
-                  <Layers className="w-3.5 h-3.5 text-indigo-400" />
-                  Combined Outreach
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
-                    todayCombinedLeads.length > 0
-                      ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
-                      : 'bg-white/5 text-slate-400'
-                  }`}
-                >
-                  {todayCombinedLeads.length} Due
-                </span>
+          {combinedPaused ? (
+            <div className="p-4 rounded-2xl border border-slate-400/40 bg-slate-900/90 flex flex-col justify-between gap-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-bold font-['Outfit'] text-slate-200">
+                    <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                    Combined Outreach
+                  </span>
+                  <span className="px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-mono font-bold">
+                    ⏸️ Pipeline Paused
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-snug">
+                  Combined cadences frozen{combinedPauseReason ? ` (${combinedPauseReason})` : ''}. Since {combinedPauseStartDate || todayStr} (+
+                  {Math.max(0, getCalendarDaysDiff(todayStr, combinedPauseStartDate || todayStr))}d). Instagram remains active.
+                </p>
               </div>
-              <p className="text-xs text-slate-300 leading-snug">
-                {todayCombinedLeads.length > 0
-                  ? `${combinedInitialDue} Initial DMs and ${combinedFollowupsDue} Follow-Ups scheduled for dispatch (FB & Email).`
-                  : 'All Combined outreach tasks are finished for today.'}
-              </p>
+              {onResumeChannelPause && (
+                <button
+                  type="button"
+                  onClick={() => onResumeChannelPause('combined')}
+                  className="w-full py-2 px-3 rounded-xl bg-emerald-600/80 hover:bg-emerald-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95"
+                >
+                  <Play className="w-3.5 h-3.5 fill-white" />
+                  <span>▶️ Resume Combined Outreach</span>
+                </button>
+              )}
             </div>
-            {todayCombinedLeads.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => setActiveModal('combined_leads')}
-                className="w-full py-2 px-3 rounded-xl bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95"
-              >
-                <span>⚡ Launch Combined Outreach</span>
-                <ArrowRight className="w-3 h-3" />
-              </button>
-            ) : (
-              <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1 py-1">
-                <Check className="w-3.5 h-3.5" /> Combined Dispatches Up to Date
-              </span>
-            )}
-          </div>
+          ) : (
+            <div
+              className={`p-4 rounded-2xl border transition-all flex flex-col justify-between gap-3 ${
+                todayCombinedLeads.length > 0
+                  ? 'border-indigo-500/40 bg-indigo-950/20 shadow-md'
+                  : 'border-white/5 bg-slate-950/40 opacity-70'
+              }`}
+            >
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="flex items-center gap-1.5 text-xs font-bold font-['Outfit'] text-indigo-300">
+                    <Layers className="w-3.5 h-3.5 text-indigo-400" />
+                    Combined Outreach
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold ${
+                      todayCombinedLeads.length > 0
+                        ? 'bg-indigo-500/20 text-indigo-300 border border-indigo-500/30'
+                        : 'bg-white/5 text-slate-400'
+                    }`}
+                  >
+                    {todayCombinedLeads.length} Due
+                  </span>
+                </div>
+                <p className="text-xs text-slate-300 leading-snug">
+                  {todayCombinedLeads.length > 0
+                    ? `${combinedInitialDue} Initial DMs and ${combinedFollowupsDue} Follow-Ups scheduled for dispatch (FB & Email).`
+                    : 'All Combined outreach tasks are finished for today.'}
+                </p>
+              </div>
+              {todayCombinedLeads.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setActiveModal('combined_leads')}
+                  className="w-full py-2 px-3 rounded-xl bg-indigo-600/80 hover:bg-indigo-600 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer shadow-sm active:scale-95"
+                >
+                  <span>⚡ Launch Combined Outreach</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              ) : (
+                <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1 py-1">
+                  <Check className="w-3.5 h-3.5" /> Combined Dispatches Up to Date
+                </span>
+              )}
+            </div>
+          )}
 
           {/* Directive 3: Warm-Up Queue */}
           <div
@@ -1414,7 +1587,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
             }`}
           >
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-1.5 text-xs font-bold font-['Outfit'] text-amber-300">
                   <Flame className="w-3.5 h-3.5 text-amber-400" />
                   Pre-Outreach Warm-Up
@@ -1430,7 +1603,11 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300 leading-snug">
-                {warmupTotalNeeded > 0
+                {igPaused
+                  ? `${warmupTotalNeeded > 0 ? `${warmupTotalNeeded} FB warm-ups active. ` : ''}Instagram warm-ups paused.`
+                  : combinedPaused
+                  ? `${warmupTotalNeeded > 0 ? `${warmupTotalNeeded} IG warm-ups active. ` : ''}Facebook warm-ups paused.`
+                  : warmupTotalNeeded > 0
                   ? `${warmupTotalNeeded} leads need warm-up today to unlock tomorrow's dispatch.`
                   : warmupTotalScheduled > 0
                   ? 'All prospects scheduled for tomorrow are verified and unlocked!'
@@ -1448,7 +1625,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
               </button>
             ) : (
               <span className="text-[11px] font-mono text-emerald-400 flex items-center gap-1 py-1">
-                <Check className="w-3.5 h-3.5" /> All Tomorrow Leads Prepped
+                <Check className="w-3.5 h-3.5" /> All Active Warm-Ups Prepped
               </span>
             )}
           </div>
@@ -1532,7 +1709,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                     className="font-mono tabular-nums"
                     style={{ color: todayTierMeta.colorHex }}
                   >
-                    {todayAuditScore.isRestDay || todayAuditScore.isFrozen
+                    {todayAuditScore.isRestDay || todayAuditScore.isFrozen || todayAuditScore.isPaused
                       ? '100%'
                       : todayAuditScore.zeroState === 'empty'
                       ? 'Empty'
@@ -1541,7 +1718,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       : `${todayAuditScore.percentage}%`}
                   </span>
                   <span className="text-xs font-mono text-slate-300 font-semibold tabular-nums">
-                    {todayAuditScore.isRestDay || todayAuditScore.isFrozen
+                    {todayAuditScore.isRestDay || todayAuditScore.isFrozen || todayAuditScore.isPaused
                       ? '(Protected)'
                       : todayAuditScore.zeroState === 'empty' || todayAuditScore.zeroState === 'pre_launch'
                       ? '(0/0 Due)'
@@ -1594,9 +1771,27 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           </div>
 
           <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono flex-wrap">
-            <span className="tabular-nums">
-              IG: <strong className="text-pink-300">{todayAuditScore.igActual}/{todayAuditScore.igExpected}</strong> · Combined:{' '}
-              <strong className="text-indigo-300">{todayAuditScore.combinedActual}/{todayAuditScore.combinedExpected}</strong>
+            <span className="tabular-nums flex items-center gap-2 flex-wrap">
+              {igPaused ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 font-bold text-[10px]">
+                  ⏸️ IG: Paused (0/0)
+                </span>
+              ) : (
+                <span>
+                  IG: <strong className="text-pink-300">{todayAuditScore.igActual}/{todayAuditScore.igExpected}</strong>
+                </span>
+              )}
+              <span>·</span>
+              {combinedPaused ? (
+                <span className="px-1.5 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 font-bold text-[10px]">
+                  ⏸️ Combined: Paused (0/0)
+                </span>
+              ) : (
+                <span>
+                  Combined:{' '}
+                  <strong className="text-indigo-300">{todayAuditScore.combinedActual}/{todayAuditScore.combinedExpected}</strong>
+                </span>
+              )}
             </span>
             <span className="text-slate-300">{todayAuditScore.shortfallReason}</span>
           </div>
@@ -1604,7 +1799,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
 
         {/* Progress Bar 2: Warm-Up Progress (Requirement 2) */}
         <div className="rounded-3xl border border-amber-500/30 bg-gradient-to-br from-amber-950/40 via-slate-900/95 to-slate-900/95 p-5 sm:p-6 backdrop-blur-xl shadow-2xl space-y-3.5">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
             <div className="flex items-center gap-3">
               <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-400 border border-amber-500/30 flex items-center justify-center shrink-0 shadow-md">
                 <Flame className="w-5 h-5 text-amber-400" />
@@ -1625,12 +1820,24 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
               </div>
             </div>
 
-            {isWarmupFinished && warmupTotalScheduled > 0 && (
-              <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-bold font-mono shrink-0">
-                <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                <span>Prepped!</span>
-              </span>
-            )}
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {igPaused && (
+                <span className="px-2 py-0.5 rounded-full bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-bold font-mono">
+                  ⏸️ IG Warm-Up Paused
+                </span>
+              )}
+              {combinedPaused && (
+                <span className="px-2 py-0.5 rounded-full bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-bold font-mono">
+                  ⏸️ FB Warm-Up Paused
+                </span>
+              )}
+              {isWarmupFinished && warmupTotalScheduled > 0 && (
+                <span className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-bold font-mono shrink-0">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Prepped!</span>
+                </span>
+              )}
+            </div>
           </div>
 
           <div className="w-full h-3 bg-slate-950/80 rounded-full overflow-hidden border border-white/10 p-0.5 shadow-inner">
@@ -1652,88 +1859,178 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
       {/* ========================================================================= */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         {/* Card 1: Instagram */}
-        <div className="rounded-3xl border border-pink-500/30 bg-gradient-to-br from-pink-950/25 via-slate-900/90 to-slate-900 p-6 backdrop-blur-xl shadow-xl flex flex-col justify-between gap-5 group hover:border-pink-500/50 transition-all">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-pink-500/20 text-pink-400 border border-pink-500/30 flex items-center justify-center shadow-lg shadow-pink-950/50">
-                  <Instagram className="w-6 h-6" />
+        {igPaused ? (
+          <div className="rounded-3xl border-2 border-slate-400/40 bg-gradient-to-br from-slate-900 via-slate-900/95 to-slate-950 p-6 backdrop-blur-xl shadow-xl flex flex-col justify-between gap-5">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-500/20 text-slate-300 border border-slate-400/30 flex items-center justify-center shadow-lg">
+                    <PauseCircle className="w-6 h-6 text-slate-200" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-white text-lg font-['Outfit']">Instagram</h3>
+                    <span className="text-xs font-mono text-slate-300 uppercase font-semibold">
+                      Quota: 0/0 (Paused)
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="font-bold text-white text-lg font-['Outfit']">Instagram</h3>
-                  <span className="text-xs font-mono text-pink-300/80 uppercase font-semibold">Quota: 6 DMs/Day</span>
-                </div>
-              </div>
-              {isIgCooldownActive && (
-                <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-mono font-bold flex items-center gap-1">
-                  <Timer className="w-3.5 h-3.5 animate-spin" />
-                  <CooldownTimer expiresAt={igCooldownExpiresAt} />
+                <span className="px-2.5 py-1 rounded-full bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[11px] font-mono font-bold shrink-0">
+                  ⏸️ Pipeline Paused
                 </span>
-              )}
-            </div>
-
-            <div className="p-4 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
-              <div className="text-base sm:text-lg font-bold text-white font-mono tracking-tight">
-                <span className="text-pink-300 font-black text-xl">{igInitialDue}</span> Initial DMs ·{' '}
-                <span className="text-pink-300 font-black text-xl">{igFollowupsDue}</span> Follow-Ups
               </div>
-              <p className="text-[11px] text-slate-400">
-                Scheduled for today in your local timezone.
-              </p>
-            </div>
-          </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveModal('ig_leads')}
-            className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-pink-600 to-rose-600 hover:from-pink-500 hover:to-rose-500 text-white text-xs font-bold uppercase tracking-wider transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-pink-600/25 active:scale-95"
-          >
-            <span>View IG Leads</span>
-            <span>→</span>
-          </button>
-        </div>
+              <div className="p-4 rounded-2xl bg-slate-950/75 border border-slate-400/25 space-y-1.5">
+                <div className="text-sm font-bold text-slate-100 font-['Outfit']">
+                  Instagram Cadence &amp; Warm-Up Frozen
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {igPauseReason ? `Reason: ${igPauseReason}. ` : ''}Paused since{' '}
+                  <strong className="text-white">{igPauseStartDate || todayStr}</strong> (+
+                  {Math.max(0, getCalendarDaysDiff(todayStr, igPauseStartDate || todayStr))}d). Combined Outreach remains active.
+                </p>
+              </div>
+            </div>
+
+            {onResumeChannelPause && (
+              <button
+                type="button"
+                onClick={() => onResumeChannelPause('instagram')}
+                className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold uppercase tracking-wider transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/25 active:scale-95"
+              >
+                <Play className="w-3.5 h-3.5 fill-white" />
+                <span>▶️ Resume Instagram</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="rounded-3xl border border-pink-500/30 bg-gradient-to-br from-pink-950/25 via-slate-900/90 to-slate-900 p-6 backdrop-blur-xl shadow-xl flex flex-col justify-between gap-5 group hover:border-pink-500/50 transition-all">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-pink-500/20 text-pink-400 border border-pink-500/30 flex items-center justify-center shadow-lg shadow-pink-950/50">
+                    <Instagram className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-white text-lg font-['Outfit']">Instagram</h3>
+                    <span className="text-xs font-mono text-pink-300/80 uppercase font-semibold">Quota: 6 DMs/Day</span>
+                  </div>
+                </div>
+                {isIgCooldownActive && (
+                  <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-mono font-bold flex items-center gap-1">
+                    <Timer className="w-3.5 h-3.5 animate-spin" />
+                    <CooldownTimer expiresAt={igCooldownExpiresAt} />
+                  </span>
+                )}
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
+                <div className="text-base sm:text-lg font-bold text-white font-mono tracking-tight">
+                  <span className="text-pink-300 font-black text-xl">{igInitialDue}</span> Initial DMs ·{' '}
+                  <span className="text-pink-300 font-black text-xl">{igFollowupsDue}</span> Follow-Ups
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Scheduled for today in your local timezone.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveModal('ig_leads')}
+              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-pink-600 to-rose-600 hover:from-pink-500 hover:to-rose-500 text-white text-xs font-bold uppercase tracking-wider transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-pink-600/25 active:scale-95"
+            >
+              <span>View IG Leads</span>
+              <span>→</span>
+            </button>
+          </div>
+        )}
 
         {/* Card 2: Combined Outreach */}
-        <div className="rounded-3xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950/25 via-slate-900/90 to-slate-900 p-6 backdrop-blur-xl shadow-xl flex flex-col justify-between gap-5 group hover:border-indigo-500/50 transition-all">
-          <div className="space-y-4">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center shadow-lg shadow-indigo-950/50">
-                  <Layers className="w-6 h-6" />
+        {combinedPaused ? (
+          <div className="rounded-3xl border-2 border-slate-400/40 bg-gradient-to-br from-slate-900 via-slate-900/95 to-slate-950 p-6 backdrop-blur-xl shadow-xl flex flex-col justify-between gap-5">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-slate-500/20 text-slate-300 border border-slate-400/30 flex items-center justify-center shadow-lg">
+                    <PauseCircle className="w-6 h-6 text-slate-200" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-white text-lg font-['Outfit']">Combined Outreach</h3>
+                    <span className="text-xs font-mono text-slate-300 uppercase font-semibold">
+                      Quota: 0/0 (Paused)
+                    </span>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="font-bold text-white text-lg font-['Outfit']">Combined Outreach</h3>
-                  <span className="text-xs font-mono text-indigo-300/80 uppercase font-semibold">Quota: 4 Messages/Day (FB + Email)</span>
-                </div>
-              </div>
-              {isCombinedCooldownActive && (
-                <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-mono font-bold flex items-center gap-1">
-                  <Timer className="w-3.5 h-3.5 animate-spin" />
-                  <CooldownTimer expiresAt={combinedCooldownExpiresAt} />
+                <span className="px-2.5 py-1 rounded-full bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[11px] font-mono font-bold shrink-0">
+                  ⏸️ Pipeline Paused
                 </span>
-              )}
-            </div>
-
-            <div className="p-4 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
-              <div className="text-base sm:text-lg font-bold text-white font-mono tracking-tight">
-                <span className="text-indigo-300 font-black text-xl">{combinedInitialDue}</span> Initial DMs ·{' '}
-                <span className="text-indigo-300 font-black text-xl">{combinedFollowupsDue}</span> Follow-Ups
               </div>
-              <p className="text-[11px] text-slate-400">
-                Intelligently routes FB &amp; Email leads.
-              </p>
-            </div>
-          </div>
 
-          <button
-            type="button"
-            onClick={() => setActiveModal('combined_leads')}
-            className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white text-xs font-bold uppercase tracking-wider transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-indigo-600/25 active:scale-95"
-          >
-            <span>View Combined Leads</span>
-            <span>→</span>
-          </button>
-        </div>
+              <div className="p-4 rounded-2xl bg-slate-950/75 border border-slate-400/25 space-y-1.5">
+                <div className="text-sm font-bold text-slate-100 font-['Outfit']">
+                  Combined Cadence &amp; FB Warm-Up Frozen
+                </div>
+                <p className="text-xs text-slate-300 leading-relaxed">
+                  {combinedPauseReason ? `Reason: ${combinedPauseReason}. ` : ''}Paused since{' '}
+                  <strong className="text-white">{combinedPauseStartDate || todayStr}</strong> (+
+                  {Math.max(0, getCalendarDaysDiff(todayStr, combinedPauseStartDate || todayStr))}d). Instagram Outreach remains active.
+                </p>
+              </div>
+            </div>
+
+            {onResumeChannelPause && (
+              <button
+                type="button"
+                onClick={() => onResumeChannelPause('combined')}
+                className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white text-xs font-bold uppercase tracking-wider transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-600/25 active:scale-95"
+              >
+                <Play className="w-3.5 h-3.5 fill-white" />
+                <span>▶️ Resume Combined Outreach</span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="rounded-3xl border border-indigo-500/30 bg-gradient-to-br from-indigo-950/25 via-slate-900/90 to-slate-900 p-6 backdrop-blur-xl shadow-xl flex flex-col justify-between gap-5 group hover:border-indigo-500/50 transition-all">
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className="w-12 h-12 rounded-2xl bg-indigo-500/20 text-indigo-400 border border-indigo-500/30 flex items-center justify-center shadow-lg shadow-indigo-950/50">
+                    <Layers className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="font-bold text-white text-lg font-['Outfit']">Combined Outreach</h3>
+                    <span className="text-xs font-mono text-indigo-300/80 uppercase font-semibold">Quota: 4 Messages/Day (FB + Email)</span>
+                  </div>
+                </div>
+                {isCombinedCooldownActive && (
+                  <span className="px-2 py-1 rounded-lg bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-mono font-bold flex items-center gap-1">
+                    <Timer className="w-3.5 h-3.5 animate-spin" />
+                    <CooldownTimer expiresAt={combinedCooldownExpiresAt} />
+                  </span>
+                )}
+              </div>
+
+              <div className="p-4 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
+                <div className="text-base sm:text-lg font-bold text-white font-mono tracking-tight">
+                  <span className="text-indigo-300 font-black text-xl">{combinedInitialDue}</span> Initial DMs ·{' '}
+                  <span className="text-indigo-300 font-black text-xl">{combinedFollowupsDue}</span> Follow-Ups
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Intelligently routes FB &amp; Email leads.
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveModal('combined_leads')}
+              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-indigo-600 to-sky-600 hover:from-indigo-500 hover:to-sky-500 text-white text-xs font-bold uppercase tracking-wider transition flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-indigo-600/25 active:scale-95"
+            >
+              <span>View Combined Leads</span>
+              <span>→</span>
+            </button>
+          </div>
+        )}
 
         {/* Card 3: Warm-Up Needs Today */}
         <div className="rounded-3xl border border-amber-500/30 bg-gradient-to-br from-amber-950/25 via-slate-900/90 to-slate-900 p-6 backdrop-blur-xl shadow-xl flex flex-col justify-between gap-5 group hover:border-amber-500/50 transition-all">
@@ -1758,7 +2055,11 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                 <span className="text-amber-300 font-black text-xl">{warmupTotalNeeded}</span> leads to warm up for tomorrow
               </div>
               <p className="text-[11px] text-slate-400">
-                Engage stories/posts today to unlock tomorrow's dispatch.
+                {igPaused
+                  ? 'Instagram warm-ups paused. Active Facebook warm-ups remain open.'
+                  : combinedPaused
+                  ? 'Facebook warm-ups paused. Active Instagram warm-ups remain open.'
+                  : "Engage stories/posts today to unlock tomorrow's dispatch."}
               </p>
             </div>
           </div>
@@ -1784,14 +2085,24 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
               <Flame className="w-5 h-5 text-amber-400" />
             </span>
             <div>
-              <h2 className="text-base sm:text-lg font-black text-white font-['Outfit'] flex items-center gap-2">
+              <h2 className="text-base sm:text-lg font-black text-white font-['Outfit'] flex items-center gap-2 flex-wrap">
                 <span>🔥 Warm Up for Tomorrow</span>
                 <span className="text-xs font-mono font-bold text-amber-300 bg-amber-500/20 px-2.5 py-0.5 rounded border border-amber-500/30">
                   {warmupTotalNeeded} Due Today
                 </span>
+                {igPaused && (
+                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200">
+                    ⏸️ IG Warm-Up Paused
+                  </span>
+                )}
+                {combinedPaused && (
+                  <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200">
+                    ⏸️ FB Warm-Up Paused
+                  </span>
+                )}
               </h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Engage these prospects today so they recognize your profile when outreach sends tomorrow ({tomorrowStr}).
+                Engage active prospects today so they recognize your profile when outreach sends tomorrow ({tomorrowStr}).
               </p>
             </div>
           </div>
@@ -1799,7 +2110,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           {/* Randomized 2-3 Minute Platform Cooling Gap Status Banners */}
           {(isIgWarmupCooling || isFbWarmupCooling) && (
             <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-              {isIgWarmupCooling && (
+              {isIgWarmupCooling && !igPaused && (
                 <div
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-pink-500/15 border border-pink-500/30 text-pink-200 text-xs font-mono font-bold shadow-sm"
                   title="Randomized 2-3 minute gap to protect account health."
@@ -1807,7 +2118,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                   <CooldownTimer expiresAt={igWarmupExpiresAt} prefix="🔥 IG " />
                 </div>
               )}
-              {isFbWarmupCooling && (
+              {isFbWarmupCooling && !combinedPaused && (
                 <div
                   className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-200 text-xs font-mono font-bold shadow-sm"
                   title="Randomized 2-3 minute gap to protect account health."
@@ -1819,11 +2130,22 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           )}
         </div>
 
+        {(igPaused || combinedPaused) && (
+          <div className="rounded-xl border border-slate-400/30 bg-slate-900/80 px-3.5 py-2.5 text-xs text-slate-300 flex items-center justify-between gap-2 flex-wrap">
+            <span>
+              <strong className="text-slate-100">⏸️ Channel Warm-Up Freeze:</strong>{' '}
+              {igPaused && `Instagram warm-ups are frozen${igPauseReason ? ` (${igPauseReason})` : ''}. `}
+              {combinedPaused && `Facebook warm-ups are frozen${combinedPauseReason ? ` (${combinedPauseReason})` : ''}. `}
+              The unpaused channel&apos;s warm-ups remain active below.
+            </span>
+          </div>
+        )}
+
         {warmupTotalNeeded === 0 ? (
           <div className="py-6 text-center text-slate-500 text-xs flex flex-col items-center justify-center gap-1">
             <CheckCircle2 className="w-5 h-5 text-emerald-400 mb-1" />
             <span className="text-slate-300 font-semibold">
-              All prospects scheduled for tomorrow ({tomorrowStr}) are warmed up, or no leads scheduled for tomorrow.
+              All active prospects scheduled for tomorrow ({tomorrowStr}) are warmed up, or none scheduled.
             </span>
           </div>
         ) : (
@@ -2857,7 +3179,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
               </button>
             </div>
 
-            {warmupTotalNeeded === 0 ? (
+            {warmupTotalNeeded === 0 && !igPaused && !combinedPaused ? (
               <div className="py-12 text-center text-slate-500 text-sm">
                 No leads needing warm-up for tomorrow. You are fully prepped!
               </div>
@@ -2870,7 +3192,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       <Instagram className="w-4 h-4" />
                       <span>Instagram Leads (for Tomorrow)</span>
                     </div>
-                    {isIgWarmupCooling && (
+                    {isIgWarmupCooling && !igPaused && (
                       <div
                         className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-pink-500/15 border border-pink-500/30 text-pink-200 text-xs font-mono font-bold shadow-sm"
                         title="Randomized 2-3 minute gap to protect account health."
@@ -2879,7 +3201,25 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       </div>
                     )}
                   </div>
-                  {warmupForTomorrowLeads.filter((l) => l.channel === 'instagram').length === 0 ? (
+                  {igPaused ? (
+                    <div className="p-3.5 rounded-2xl border border-slate-400/40 bg-slate-950/75 text-slate-200 text-xs flex items-center justify-between gap-3 flex-wrap">
+                      <span>
+                        <strong className="px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 font-mono mr-2">
+                          ⏸️ Pipeline Paused
+                        </strong>
+                        Instagram warm-ups are frozen{igPauseReason ? ` (${igPauseReason})` : ''}.
+                      </span>
+                      {onResumeChannelPause && (
+                        <button
+                          type="button"
+                          onClick={() => onResumeChannelPause('instagram')}
+                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          ▶️ Resume Instagram
+                        </button>
+                      )}
+                    </div>
+                  ) : warmupForTomorrowLeads.filter((l) => l.channel === 'instagram').length === 0 ? (
                     <p className="text-xs text-slate-500 italic pl-1">No Instagram leads scheduled for tomorrow.</p>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2967,7 +3307,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       <Facebook className="w-4 h-4" />
                       <span>Combined Outreach (Facebook - for Tomorrow)</span>
                     </div>
-                    {isFbWarmupCooling && (
+                    {isFbWarmupCooling && !combinedPaused && (
                       <div
                         className="flex items-center gap-1.5 px-3 py-1 rounded-xl bg-sky-500/15 border border-sky-500/30 text-sky-200 text-xs font-mono font-bold shadow-sm"
                         title="Randomized 2-3 minute gap to protect account health."
@@ -2976,7 +3316,25 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                       </div>
                     )}
                   </div>
-                  {warmupForTomorrowLeads.filter((l) => l.channel !== 'instagram').length === 0 ? (
+                  {combinedPaused ? (
+                    <div className="p-3.5 rounded-2xl border border-slate-400/40 bg-slate-950/75 text-slate-200 text-xs flex items-center justify-between gap-3 flex-wrap">
+                      <span>
+                        <strong className="px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 font-mono mr-2">
+                          ⏸️ Pipeline Paused
+                        </strong>
+                        Facebook (Combined Outreach) warm-ups are frozen{combinedPauseReason ? ` (${combinedPauseReason})` : ''}.
+                      </span>
+                      {onResumeChannelPause && (
+                        <button
+                          type="button"
+                          onClick={() => onResumeChannelPause('combined')}
+                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] cursor-pointer"
+                        >
+                          ▶️ Resume Combined Outreach
+                        </button>
+                      )}
+                    </div>
+                  ) : warmupForTomorrowLeads.filter((l) => l.channel !== 'instagram').length === 0 ? (
                     <p className="text-xs text-slate-500 italic pl-1">No Facebook leads scheduled for tomorrow.</p>
                   ) : (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

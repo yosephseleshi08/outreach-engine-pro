@@ -8,6 +8,7 @@ import {
   countDispatches,
   countDispatchesByChannel,
   countDispatchesByStep,
+  getDispatchEntriesForDate,
   getEarliestDispatchLogDate,
   getLocalTodayDateString,
   loadDispatchLog,
@@ -27,6 +28,13 @@ import {
   isLocalSunday,
   subtractCadenceDays,
 } from './leadLifecycle';
+import {
+  getPauseReasonForDate,
+  isDatePaused,
+  isDatePausedForChannel,
+  PauseChannelKey,
+  resolvePauseChannel,
+} from './globalPause';
 
 export const DAILY_OBLIGATIONS_STORAGE_KEY = 'ridge_daily_obligations';
 const QUOTA_SETTINGS_KEY = 'outreach_execution_quota_settings_v1';
@@ -171,8 +179,12 @@ function isWarmedBeforeDate(lead: ChannelLead, dateStr: string): boolean {
   return Boolean(warmedDate && warmedDate < dateStr);
 }
 
-function getDaysElapsedLocal(fromDateStr: string, toDateStr: string): number {
-  return getCadenceDaysElapsed(fromDateStr, toDateStr);
+function getDaysElapsedLocal(
+  fromDateStr: string,
+  toDateStr: string,
+  channel?: PauseChannelKey
+): number {
+  return getCadenceDaysElapsed(fromDateStr, toDateStr, undefined, channel);
 }
 
 function resolveEffectiveInitialDate(lead: ChannelLead): string | null {
@@ -216,16 +228,17 @@ function resolveEffectiveInitialDate(lead: ChannelLead): string | null {
       f3Sent
   );
   if (!hasSentSignal) return null;
+  const pauseChannel = resolvePauseChannel(lead);
   if (fuCount > 0 || f1Sent || f2Sent || f3Sent) {
     return (
       normDmSentAt ||
       normFirstContact ||
-      (f1Sent ? subtractCadenceDays(f1Sent, 4) : null) ||
-      (f2Sent ? subtractCadenceDays(f2Sent, 8) : null) ||
-      (f3Sent ? subtractCadenceDays(f3Sent, 14) : null) ||
-      (normF1Date ? subtractCadenceDays(normF1Date, 4) : null) ||
-      (normF2Date ? subtractCadenceDays(normF2Date, 8) : null) ||
-      (normF3Date ? subtractCadenceDays(normF3Date, 14) : null) ||
+      (f1Sent ? subtractCadenceDays(f1Sent, 4, undefined, pauseChannel) : null) ||
+      (f2Sent ? subtractCadenceDays(f2Sent, 8, undefined, pauseChannel) : null) ||
+      (f3Sent ? subtractCadenceDays(f3Sent, 14, undefined, pauseChannel) : null) ||
+      (normF1Date ? subtractCadenceDays(normF1Date, 4, undefined, pauseChannel) : null) ||
+      (normF2Date ? subtractCadenceDays(normF2Date, 8, undefined, pauseChannel) : null) ||
+      (normF3Date ? subtractCadenceDays(normF3Date, 14, undefined, pauseChannel) : null) ||
       normDispatchDate ||
       normDispatchedAt ||
       normLastContact ||
@@ -238,9 +251,9 @@ function resolveEffectiveInitialDate(lead: ChannelLead): string | null {
     normDispatchedAt ||
     normLastContact ||
     normFirstContact ||
-    (normF1Date ? subtractCadenceDays(normF1Date, 4) : null) ||
-    (normF2Date ? subtractCadenceDays(normF2Date, 8) : null) ||
-    (normF3Date ? subtractCadenceDays(normF3Date, 14) : null) ||
+    (normF1Date ? subtractCadenceDays(normF1Date, 4, undefined, pauseChannel) : null) ||
+    (normF2Date ? subtractCadenceDays(normF2Date, 8, undefined, pauseChannel) : null) ||
+    (normF3Date ? subtractCadenceDays(normF3Date, 14, undefined, pauseChannel) : null) ||
     null
   );
 }
@@ -295,8 +308,9 @@ function countFollowupsDueForDate(leads: ChannelLead[], dateStr: string): number
 
     if (effectiveInitial && dateStr < effectiveInitial) continue;
 
+    const pauseChannel = resolvePauseChannel(lead);
     const daysElapsed = effectiveInitial
-      ? getDaysElapsedLocal(effectiveInitial, dateStr)
+      ? getDaysElapsedLocal(effectiveInitial, dateStr, pauseChannel)
       : fuCount === 0
       ? 4
       : fuCount === 1
@@ -336,6 +350,18 @@ export function computeOpenObligationSnapshot(
   const nowIso = new Date().toISOString();
 
   const isRestDay = isLocalSunday(normDate);
+  const igPaused = isDatePausedForChannel(normDate, 'instagram');
+  const combinedPaused = isDatePausedForChannel(normDate, 'combined');
+  const igPauseReason = igPaused ? getPauseReasonForDate(normDate, 'instagram') : undefined;
+  const combinedPauseReason = combinedPaused ? getPauseReasonForDate(normDate, 'combined') : undefined;
+  const isPausedDay = igPaused && combinedPaused;
+  const pauseReason = isPausedDay
+    ? getPauseReasonForDate(normDate)
+    : igPaused
+    ? igPauseReason
+    : combinedPaused
+    ? combinedPauseReason
+    : undefined;
   const isFrozenDay =
     isDateFrozenDirect(normDate) ||
     (normDate === todayStr &&
@@ -349,7 +375,7 @@ export function computeOpenObligationSnapshot(
         }
       })()));
 
-  if (isRestDay || isFrozenDay) {
+  if (isPausedDay || isRestDay || isFrozenDay) {
     return {
       date: normDate,
       expectedTotal: 0,
@@ -358,11 +384,17 @@ export function computeOpenObligationSnapshot(
       expectedFollowups: 0,
       isRestDay,
       isFrozenDay,
+      isPausedDay,
+      pauseReason,
+      igPaused,
+      combinedPaused,
+      igPauseReason,
+      combinedPauseReason,
       status: normDate < todayStr ? 'frozen' : 'open',
       frozenAt: normDate < todayStr ? nowIso : undefined,
       removedMidDay: 0,
       supplyGap: false,
-      zeroState: isFrozenDay ? 'frozen' : 'rest',
+      zeroState: isPausedDay ? 'paused' : isFrozenDay ? 'frozen' : 'rest',
       updatedAt: nowIso,
     };
   }
@@ -382,81 +414,104 @@ export function computeOpenObligationSnapshot(
     backstage = stored.backstage;
   }
 
-  // Due D0 IG leads
-  const igDueCount = activeInstagram.filter((l) => {
-    if (
-      l.isCompleted ||
-      l.permanent_suppression ||
-      l.leadStatus === 'hostile' ||
-      l.leadStatus === 'rejected' ||
-      l.leadStatus === 'replied' ||
-      l.cadenceStatus === 'cancelled' ||
-      l.initialSentDate
-    ) {
-      return false;
-    }
-    if (!l.scheduledDate) return false;
-    const sd = toLocalDateString(l.scheduledDate);
-    if (!sd) return false;
-    if (normDate === todayStr) {
-      return sd === normDate && isWarmedBeforeDate(l, normDate);
-    }
-    return sd === normDate;
-  }).length;
+  // Due D0 IG leads (0 when Instagram channel is paused)
+  const igDueCount = igPaused
+    ? 0
+    : activeInstagram.filter((l) => {
+        if (
+          l.isCompleted ||
+          l.permanent_suppression ||
+          l.leadStatus === 'hostile' ||
+          l.leadStatus === 'rejected' ||
+          l.leadStatus === 'replied' ||
+          l.cadenceStatus === 'cancelled' ||
+          l.initialSentDate
+        ) {
+          return false;
+        }
+        if (!l.scheduledDate) return false;
+        const sd = toLocalDateString(l.scheduledDate);
+        if (!sd) return false;
+        if (normDate === todayStr) {
+          return sd === normDate && isWarmedBeforeDate(l, normDate);
+        }
+        return sd === normDate;
+      }).length;
 
-  // Due D0 Combined leads (Email due <= normDate, FB due on normDate & warmed)
-  const combinedDueCount = activeCombined.filter((l) => {
-    if (
-      l.isCompleted ||
-      l.permanent_suppression ||
-      l.leadStatus === 'hostile' ||
-      l.leadStatus === 'rejected' ||
-      l.leadStatus === 'replied' ||
-      l.cadenceStatus === 'cancelled' ||
-      l.initialSentDate
-    ) {
-      return false;
-    }
-    if (!l.scheduledDate) return false;
-    const sd = toLocalDateString(l.scheduledDate);
-    if (!sd) return false;
-    if (isEmailOnlyCheck(l)) {
-      return sd <= normDate;
-    }
-    if (normDate === todayStr) {
-      return sd === normDate && isWarmedBeforeDate(l, normDate);
-    }
-    return sd === normDate;
-  }).length;
+  // Due D0 Combined leads (0 when Combined Outreach channel is paused)
+  const combinedDueCount = combinedPaused
+    ? 0
+    : activeCombined.filter((l) => {
+        if (
+          l.isCompleted ||
+          l.permanent_suppression ||
+          l.leadStatus === 'hostile' ||
+          l.leadStatus === 'rejected' ||
+          l.leadStatus === 'replied' ||
+          l.cadenceStatus === 'cancelled' ||
+          l.initialSentDate
+        ) {
+          return false;
+        }
+        if (!l.scheduledDate) return false;
+        const sd = toLocalDateString(l.scheduledDate);
+        if (!sd) return false;
+        if (isEmailOnlyCheck(l)) {
+          return sd <= normDate;
+        }
+        if (normDate === todayStr) {
+          return sd === normDate && isWarmedBeforeDate(l, normDate);
+        }
+        return sd === normDate;
+      }).length;
 
-  const expectedInitialIG = Math.min(igDueCount, quota.igQuota);
-  const expectedInitialCombined = Math.min(combinedDueCount, quota.combinedQuota);
+  const expectedInitialIG = igPaused ? 0 : Math.min(igDueCount, quota.igQuota);
+  const expectedInitialCombined = combinedPaused ? 0 : Math.min(combinedDueCount, quota.combinedQuota);
 
-  // Follow-ups due on active + running archived leads
+  // Follow-ups due on active + running archived leads (excluding leads from paused channels)
   const runningBackstage = backstage.filter((l) => l.cadenceStatus !== 'cancelled');
-  const allFollowupPool = [...activeCombined, ...activeInstagram, ...runningBackstage];
+  const allFollowupPool = [
+    ...(combinedPaused ? [] : activeCombined),
+    ...(igPaused ? [] : activeInstagram),
+    ...runningBackstage.filter((l) => {
+      const ch = resolvePauseChannel(l);
+      return !(ch === 'instagram' ? igPaused : combinedPaused);
+    }),
+  ];
   const dueFollowupsPending = countFollowupsDueForDate(allFollowupPool, normDate);
 
-  // Include follow-ups & initial sends ALREADY dispatched on normDate if computing for a day with logs
-  const stepsToday = countDispatchesByStep(normDate);
-  const channelCounts = countDispatchesByChannel(normDate);
+  // Include follow-ups & initial sends ALREADY dispatched on unpaused channels for normDate
+  const entriesOnDate = getDispatchEntriesForDate(normDate);
+  let igD0Dispatched = 0;
+  let igFuDispatched = 0;
+  let combinedD0Dispatched = 0;
+  let combinedFuDispatched = 0;
+  for (const e of entriesOnDate) {
+    const isIgEntry = e.channel === 'instagram';
+    if (e.step === 'D0') {
+      if (isIgEntry) igD0Dispatched++;
+      else combinedD0Dispatched++;
+    } else {
+      if (isIgEntry) igFuDispatched++;
+      else combinedFuDispatched++;
+    }
+  }
 
-  const effectiveIgInitial = Math.min(
-    quota.igQuota,
-    Math.max(expectedInitialIG, Math.min(quota.igQuota, channelCounts.instagram > 0 && stepsToday.D0 > 0 ? channelCounts.instagram : expectedInitialIG))
-  );
-  const effectiveCombinedInitial = Math.min(
-    quota.combinedQuota,
-    Math.max(expectedInitialCombined, Math.min(quota.combinedQuota, channelCounts.combined > 0 && stepsToday.D0 > 0 ? channelCounts.combined : expectedInitialCombined))
-  );
+  const effectiveIgInitial = igPaused
+    ? 0
+    : Math.min(quota.igQuota, Math.max(expectedInitialIG, igD0Dispatched));
+  const effectiveCombinedInitial = combinedPaused
+    ? 0
+    : Math.min(quota.combinedQuota, Math.max(expectedInitialCombined, combinedD0Dispatched));
 
-  const totalFollowupsExpected = dueFollowupsPending + stepsToday.D4 + stepsToday.D8 + stepsToday.D14;
-  const expectedTotal =
-    Math.max(expectedInitialIG, effectiveIgInitial) +
-    Math.max(expectedInitialCombined, effectiveCombinedInitial) +
-    totalFollowupsExpected;
+  const activeFollowupsSentOnDate =
+    (igPaused ? 0 : igFuDispatched) + (combinedPaused ? 0 : combinedFuDispatched);
+  const totalFollowupsExpected = dueFollowupsPending + activeFollowupsSentOnDate;
+  const expectedTotal = effectiveIgInitial + effectiveCombinedInitial + totalFollowupsExpected;
 
-  const supplyGap = expectedInitialIG < quota.igQuota || expectedInitialCombined < quota.combinedQuota;
+  const supplyGap =
+    (!igPaused && expectedInitialIG < quota.igQuota) ||
+    (!combinedPaused && expectedInitialCombined < quota.combinedQuota);
 
   const earliestDate = getEarliestDispatchLogDate();
   const hasAnyDispatches = countDispatches(normDate) > 0;
@@ -473,11 +528,17 @@ export function computeOpenObligationSnapshot(
   return {
     date: normDate,
     expectedTotal,
-    expectedInitialIG: Math.max(expectedInitialIG, effectiveIgInitial),
-    expectedInitialCombined: Math.max(expectedInitialCombined, effectiveCombinedInitial),
+    expectedInitialIG: effectiveIgInitial,
+    expectedInitialCombined: effectiveCombinedInitial,
     expectedFollowups: totalFollowupsExpected,
     isRestDay: false,
     isFrozenDay: false,
+    isPausedDay: false,
+    pauseReason,
+    igPaused,
+    combinedPaused,
+    igPauseReason,
+    combinedPauseReason,
     status: 'open',
     removedMidDay: 0,
     supplyGap,
@@ -488,7 +549,8 @@ export function computeOpenObligationSnapshot(
 
 /**
  * Retrieves an existing snapshot for `dateStr`, or creates an 'open' snapshot.
- * Strictly respects immutability of 'locked' and 'frozen' snapshots!
+ * Strictly respects immutability of 'locked' and 'frozen' snapshots, while refreshing
+ * if channel-specific pause states changed on that date so paused channels never penalize streaks.
  */
 export function getOrCreateObligation(
   dateStr: string,
@@ -498,22 +560,35 @@ export function getOrCreateObligation(
   const normDate = toLocalDateString(dateStr) || getLocalTodayDateString();
   const all = loadAllDailyObligations();
   const existing = all[normDate];
+  const igPausedNow = isDatePausedForChannel(normDate, 'instagram');
+  const combinedPausedNow = isDatePausedForChannel(normDate, 'combined');
 
-  if (existing && (existing.status === 'frozen' || existing.status === 'locked')) {
+  if (
+    existing &&
+    (existing.status === 'frozen' || existing.status === 'locked') &&
+    Boolean(existing.igPaused) === igPausedNow &&
+    Boolean(existing.combinedPaused) === combinedPausedNow
+  ) {
     return existing;
   }
 
   const computed = computeOpenObligationSnapshot(normDate, providedLeads, customQuota);
-  // Preserve removedMidDay if an open record had any
-  if (existing && existing.removedMidDay > 0) {
-    computed.removedMidDay = existing.removedMidDay;
+  if (existing) {
+    if (existing.removedMidDay > 0) {
+      computed.removedMidDay = existing.removedMidDay;
+    }
+    if (existing.status === 'frozen' || existing.status === 'locked') {
+      computed.status = existing.status;
+      computed.lockedAt = existing.lockedAt;
+      computed.frozenAt = existing.frozenAt;
+    }
   }
   return computed;
 }
 
 /**
  * Transitions today's snapshot from 'open' -> 'locked' upon the first dispatch of the day.
- * Once 'locked', expectedTotal never decreases for the rest of the day.
+ * Once 'locked', expectedTotal never decreases for the rest of the day (unless a channel is paused).
  */
 export function lockObligationOnFirstDispatch(
   dateStr = getLocalTodayDateString(),
@@ -522,8 +597,15 @@ export function lockObligationOnFirstDispatch(
   const normDate = toLocalDateString(dateStr) || getLocalTodayDateString();
   const all = loadAllDailyObligations();
   const existing = all[normDate];
+  const igPausedNow = isDatePausedForChannel(normDate, 'instagram');
+  const combinedPausedNow = isDatePausedForChannel(normDate, 'combined');
 
-  if (existing && (existing.status === 'frozen' || existing.status === 'locked')) {
+  if (
+    existing &&
+    (existing.status === 'frozen' || existing.status === 'locked') &&
+    Boolean(existing.igPaused) === igPausedNow &&
+    Boolean(existing.combinedPaused) === combinedPausedNow
+  ) {
     return existing;
   }
 
@@ -532,7 +614,7 @@ export function lockObligationOnFirstDispatch(
   // Ensure at least the dispatches already recorded on this date are covered if queue was already empty
   const loggedTotal = countDispatches(normDate);
   const effectiveExpected =
-    computed.isRestDay || computed.isFrozenDay
+    computed.isPausedDay || computed.isRestDay || computed.isFrozenDay
       ? 0
       : Math.max(computed.expectedTotal, loggedTotal);
 
@@ -540,7 +622,9 @@ export function lockObligationOnFirstDispatch(
     ...computed,
     expectedTotal: effectiveExpected,
     zeroState:
-      computed.isFrozenDay
+      computed.isPausedDay
+        ? 'paused'
+        : computed.isFrozenDay
         ? 'frozen'
         : computed.isRestDay
         ? 'rest'
@@ -624,13 +708,19 @@ export function checkAndFreezeRolloverObligations(
       const logged = countDispatches(dateKey);
       const quota = readQuotaConfig();
       const inferredExpected =
-        snap.isRestDay || snap.isFrozenDay
+        snap.isPausedDay || snap.isRestDay || snap.isFrozenDay
           ? 0
           : Math.max(snap.expectedTotal, Math.min(logged, quota.dailyCapacity), logged);
       all[dateKey] = {
         ...snap,
         expectedTotal: inferredExpected,
-        zeroState: snap.isFrozenDay ? 'frozen' : snap.isRestDay ? 'rest' : 'normal',
+        zeroState: snap.isPausedDay
+          ? 'paused'
+          : snap.isFrozenDay
+          ? 'frozen'
+          : snap.isRestDay
+          ? 'rest'
+          : 'normal',
         status: 'frozen',
         frozenAt: nowIso,
         updatedAt: nowIso,
@@ -657,17 +747,18 @@ export interface ObligationGradeResult {
   removedMidDay: number;
   isRestDay: boolean;
   isFrozenDay: boolean;
+  isPausedDay: boolean;
+  pauseReason?: string;
+  igPaused: boolean;
+  combinedPaused: boolean;
+  igPauseReason?: string;
+  combinedPauseReason?: string;
   zeroState: ObligationZeroState;
   frozen: boolean;
 }
 
 /**
  * Pure Model A grade calculation for any ObligationSnapshot + DispatchLog actual count.
- * Guarantees:
- * - Zero numerator > denominator on primary grade (capacityTarget = Math.min(expectedTotal, dailyCapacity))
- * - percentage strictly capped at 100
- * - Pre-launch & Pipeline Empty return percentage = null (not counted as Critical Miss)
- * - backlog = Math.max(0, expectedTotal - actual) exposes overflow > dailyCapacity transparently
  */
 export function computeObligationGrade(
   snapshot: DailyObligationSnapshot,
@@ -676,6 +767,34 @@ export function computeObligationGrade(
 ): ObligationGradeResult {
   const quota = { ...readQuotaConfig(), ...customQuota };
   const dailyCapacity = Math.max(1, quota.dailyCapacity);
+  const igPaused = Boolean(snapshot.igPaused);
+  const combinedPaused = Boolean(snapshot.combinedPaused);
+  const igPauseReason = snapshot.igPauseReason;
+  const combinedPauseReason = snapshot.combinedPauseReason;
+
+  if (snapshot.isPausedDay || snapshot.zeroState === 'paused' || (igPaused && combinedPaused)) {
+    return {
+      date: snapshot.date,
+      actual: actualDispatches,
+      expectedTotal: 0,
+      capacityTarget: 0,
+      percentage: 100,
+      tier: 'protected',
+      backlog: 0,
+      supplyGap: false,
+      removedMidDay: snapshot.removedMidDay || 0,
+      isRestDay: false,
+      isFrozenDay: false,
+      isPausedDay: true,
+      pauseReason: snapshot.pauseReason || getPauseReasonForDate(snapshot.date),
+      igPaused: true,
+      combinedPaused: true,
+      igPauseReason: igPauseReason || getPauseReasonForDate(snapshot.date, 'instagram'),
+      combinedPauseReason: combinedPauseReason || getPauseReasonForDate(snapshot.date, 'combined'),
+      zeroState: 'paused',
+      frozen: snapshot.status === 'frozen',
+    };
+  }
 
   if (snapshot.isFrozenDay || snapshot.zeroState === 'frozen') {
     return {
@@ -690,6 +809,11 @@ export function computeObligationGrade(
       removedMidDay: snapshot.removedMidDay || 0,
       isRestDay: false,
       isFrozenDay: true,
+      isPausedDay: false,
+      igPaused,
+      combinedPaused,
+      igPauseReason,
+      combinedPauseReason,
       zeroState: 'frozen',
       frozen: snapshot.status === 'frozen',
     };
@@ -708,6 +832,11 @@ export function computeObligationGrade(
       removedMidDay: snapshot.removedMidDay || 0,
       isRestDay: true,
       isFrozenDay: false,
+      isPausedDay: false,
+      igPaused,
+      combinedPaused,
+      igPauseReason,
+      combinedPauseReason,
       zeroState: 'rest',
       frozen: snapshot.status === 'frozen',
     };
@@ -726,6 +855,11 @@ export function computeObligationGrade(
       removedMidDay: 0,
       isRestDay: false,
       isFrozenDay: false,
+      isPausedDay: false,
+      igPaused,
+      combinedPaused,
+      igPauseReason,
+      combinedPauseReason,
       zeroState: 'pre_launch',
       frozen: snapshot.status === 'frozen',
     };
@@ -744,12 +878,21 @@ export function computeObligationGrade(
       removedMidDay: snapshot.removedMidDay || 0,
       isRestDay: false,
       isFrozenDay: false,
+      isPausedDay: false,
+      pauseReason: snapshot.pauseReason,
+      igPaused,
+      combinedPaused,
+      igPauseReason,
+      combinedPauseReason,
       zeroState: 'empty',
       frozen: snapshot.status === 'frozen',
     };
   }
 
-  const effectiveExpected = Math.max(snapshot.expectedTotal, actualDispatches > 0 && snapshot.expectedTotal === 0 ? actualDispatches : 0);
+  const effectiveExpected = Math.max(
+    snapshot.expectedTotal,
+    actualDispatches > 0 && snapshot.expectedTotal === 0 ? actualDispatches : 0
+  );
   const capacityTarget = Math.max(1, Math.min(effectiveExpected, dailyCapacity));
   const percentage = getGradeablePercentage(actualDispatches, capacityTarget, 'normal');
   const tier = evaluateExecutionTier(percentage, {
@@ -769,6 +912,12 @@ export function computeObligationGrade(
     removedMidDay: snapshot.removedMidDay || 0,
     isRestDay: false,
     isFrozenDay: false,
+    isPausedDay: false,
+    pauseReason: snapshot.pauseReason,
+    igPaused,
+    combinedPaused,
+    igPauseReason,
+    combinedPauseReason,
     zeroState: 'normal',
     frozen: snapshot.status === 'frozen',
   };
@@ -783,8 +932,34 @@ export function evaluateDateObligationGrade(
   customQuota?: Partial<QuotaConfig>
 ): ObligationGradeResult {
   const normDate = toLocalDateString(dateStr) || getLocalTodayDateString();
-  const snapshot = getOrCreateObligation(normDate, providedLeads, customQuota);
   const actual = countDispatches(normDate);
+  const igPaused = isDatePausedForChannel(normDate, 'instagram');
+  const combinedPaused = isDatePausedForChannel(normDate, 'combined');
+
+  if (isDatePaused(normDate) || (igPaused && combinedPaused)) {
+    return {
+      date: normDate,
+      actual,
+      expectedTotal: 0,
+      capacityTarget: 0,
+      percentage: 100,
+      tier: 'protected',
+      backlog: 0,
+      supplyGap: false,
+      removedMidDay: 0,
+      isRestDay: false,
+      isFrozenDay: false,
+      isPausedDay: true,
+      pauseReason: getPauseReasonForDate(normDate),
+      igPaused: true,
+      combinedPaused: true,
+      igPauseReason: getPauseReasonForDate(normDate, 'instagram'),
+      combinedPauseReason: getPauseReasonForDate(normDate, 'combined'),
+      zeroState: 'paused',
+      frozen: normDate < getLocalTodayDateString(),
+    };
+  }
+  const snapshot = getOrCreateObligation(normDate, providedLeads, customQuota);
   return computeObligationGrade(snapshot, actual, customQuota);
 }
 
@@ -887,7 +1062,7 @@ export function getIntakeThrottleWarning(
   for (let i = 0; i < 21 && workingChecked < 3; i++) {
     const d = addLocalDays(todayStr, -i);
     const grade = evaluateDateObligationGrade(d, providedLeads);
-    if (grade.isRestDay || grade.isFrozenDay || grade.zeroState === 'pre_launch') {
+    if (grade.isPausedDay || grade.isRestDay || grade.isFrozenDay || grade.zeroState === 'pre_launch') {
       continue;
     }
     workingChecked++;
