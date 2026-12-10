@@ -9,6 +9,7 @@ import {
   Clock,
   Layers,
   Flame,
+  FileText,
 } from 'lucide-react';
 import { ChannelLead, MultiChannelType, MultiChannelSubTab } from '../../types';
 import { LeadsSubPage } from './LeadsSubPage';
@@ -16,6 +17,7 @@ import { DmSubPage } from './DmSubPage';
 import { ScheduleSubPage } from './ScheduleSubPage';
 import { FollowupScheduleSubPage } from './FollowupScheduleSubPage';
 import { MockupSubPage } from './MockupSubPage';
+import { LeadMarkdownExportModal } from './LeadMarkdownExportModal';
 import { getChannelLabel } from '../../utils/channelStorage';
 import { getLeadEvidenceCount } from '../../utils/evidenceStorage';
 import { getLocalTodayStr, getLocalTomorrowStr, toCleanDateStr, resolveLeadCadenceStep } from '../../utils/cadenceEngine';
@@ -51,10 +53,19 @@ export function ChannelWorkspace({
 }: ChannelWorkspaceProps) {
   const [activeSubTab, setActiveSubTab] = useState<MultiChannelSubTab>('leads');
   const [focusedLeadId, setFocusedLeadId] = useState<string | null>(null);
+  const [isLeadMdModalOpen, setIsLeadMdModalOpen] = useState(false);
+  const [initialMdSelectedIds, setInitialMdSelectedIds] = useState<string[]>([]);
 
   useEffect(() => {
     setFocusedLeadId(null);
+    setIsLeadMdModalOpen(false);
+    setInitialMdSelectedIds([]);
   }, [channel]);
+
+  const handleOpenLeadMdModal = (preselectedIds: string[] = []) => {
+    setInitialMdSelectedIds(preselectedIds);
+    setIsLeadMdModalOpen(true);
+  };
 
   const getChannelIcon = () => {
     switch (channel) {
@@ -186,21 +197,34 @@ export function ChannelWorkspace({
           </div>
         </div>
 
-        {/* Quick Stats Strip */}
-        <div className="flex items-center gap-4 text-xs font-mono text-slate-300 self-start sm:self-auto bg-slate-950/40 px-4 py-2 rounded-xl border border-white/5">
-          <div>
-            <span className="text-slate-500 block text-[10px] uppercase font-sans">Total</span>
-            <strong className="text-slate-100 tabular-nums">{leads.length}</strong>
-          </div>
-          <div className="w-px h-6 bg-white/10" />
-          <div>
-            <span className="text-slate-500 block text-[10px] uppercase font-sans">DMs Ready</span>
-            <strong className="text-indigo-300 tabular-nums">{dmsReadyCount}</strong>
-          </div>
-          <div className="w-px h-6 bg-white/10" />
-          <div>
-            <span className="text-slate-500 block text-[10px] uppercase font-sans">Scheduled</span>
-            <strong className="text-slate-100 tabular-nums">{scheduledCount}</strong>
+        {/* Top Right: Export Lead MD Button + Quick Stats Strip */}
+        <div className="flex flex-wrap items-center gap-3 self-start sm:self-auto">
+          <button
+            type="button"
+            onClick={() => handleOpenLeadMdModal([])}
+            disabled={leads.length === 0}
+            title="Choose 1, multiple, or all leads and export their Prompt & Day 0, 4, 8, 14 sequence (.md)"
+            className="px-3.5 py-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-200 hover:text-white text-xs font-bold flex items-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-950/30 active:scale-95 whitespace-nowrap"
+          >
+            <FileText className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>Export MD</span>
+          </button>
+
+          <div className="flex items-center gap-4 text-xs font-mono text-slate-300 bg-slate-950/40 px-4 py-2 rounded-xl border border-white/5">
+            <div>
+              <span className="text-slate-500 block text-[10px] uppercase font-sans">Total</span>
+              <strong className="text-slate-100 tabular-nums">{leads.length}</strong>
+            </div>
+            <div className="w-px h-6 bg-white/10" />
+            <div>
+              <span className="text-slate-500 block text-[10px] uppercase font-sans">DMs Ready</span>
+              <strong className="text-indigo-300 tabular-nums">{dmsReadyCount}</strong>
+            </div>
+            <div className="w-px h-6 bg-white/10" />
+            <div>
+              <span className="text-slate-500 block text-[10px] uppercase font-sans">Scheduled</span>
+              <strong className="text-slate-100 tabular-nums">{scheduledCount}</strong>
+            </div>
           </div>
         </div>
       </div>
@@ -256,6 +280,7 @@ export function ChannelWorkspace({
             onNavigateToBackstage={onNavigateToBackstage}
             focusedLeadId={focusedLeadId}
             onClearFocusedLead={() => setFocusedLeadId(null)}
+            onOpenExportLeadMd={handleOpenLeadMdModal}
           />
         )}
 
@@ -296,6 +321,14 @@ export function ChannelWorkspace({
           />
         )}
       </div>
+
+      <LeadMarkdownExportModal
+        isOpen={isLeadMdModalOpen}
+        onClose={() => setIsLeadMdModalOpen(false)}
+        channel={channel}
+        leads={leads}
+        initialSelectedIds={initialMdSelectedIds}
+      />
     </div>
   );
 }

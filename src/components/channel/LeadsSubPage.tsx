@@ -28,6 +28,7 @@ import {
   Lock,
   ClipboardPaste,
   Camera,
+  FileDown,
 } from 'lucide-react';
 import {
   DndContext,
@@ -52,6 +53,7 @@ import {
   getNextLeadId,
   extractSuggestedName,
   exportChannelData,
+  exportSingleLeadMarkdown,
   getChannelLabel,
   removeAndResequenceActiveLeads,
   findDuplicateLead,
@@ -112,6 +114,7 @@ interface LeadsSubPageProps {
   onNavigateToBackstage?: () => void;
   focusedLeadId?: string | null;
   onClearFocusedLead?: () => void;
+  onOpenExportLeadMd?: (preselectedIds?: string[]) => void;
 }
 
 interface SortableLeadRowProps {
@@ -127,6 +130,7 @@ interface SortableLeadRowProps {
   onOpenEditPrompt: (lead: ChannelLead) => void;
   onOpenEditSequence: (lead: ChannelLead) => void;
   onOpenEvidence: (lead: ChannelLead) => void;
+  onExportLeadMd: (lead: ChannelLead) => void;
   onDeleteLead: (id: string) => void;
 }
 
@@ -143,6 +147,7 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   onOpenEditPrompt,
   onOpenEditSequence,
   onOpenEvidence,
+  onExportLeadMd,
   onDeleteLead,
 }: SortableLeadRowProps) {
   const isFixed = lockReason !== null;
@@ -524,9 +529,19 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
         </div>
       </td>
 
-      {/* 4. Action: Soft Delete to Backstage Button */}
+      {/* 4. Actions: Export Lead .md & Soft Delete to Backstage */}
       <td className="py-3.5 px-4 text-right">
-        <div className="flex items-center justify-end">
+        <div className="flex items-center justify-end gap-1">
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => onExportLeadMd(lead)}
+            className="p-2 rounded-lg text-slate-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+            title={`Export ${lead.id} (${lead.name}) Prompt & Day 0/4/8/14 Sequence as .md`}
+            aria-label={`Export ${lead.name} as Markdown`}
+          >
+            <FileDown className="w-4 h-4" />
+          </button>
           <button
             type="button"
             onPointerDown={(e) => e.stopPropagation()}
@@ -551,6 +566,7 @@ export function LeadsSubPage({
   onNavigateToBackstage,
   focusedLeadId,
   onClearFocusedLead,
+  onOpenExportLeadMd,
 }: LeadsSubPageProps) {
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -857,6 +873,14 @@ export function LeadsSubPage({
   const handleOpenEvidence = useCallback((lead: ChannelLead) => {
     setEvidenceModalLead(lead);
   }, []);
+
+  const handleExportLeadMd = useCallback(
+    (lead: ChannelLead) => {
+      const filename = exportSingleLeadMarkdown(lead, channel);
+      setAddedToast(`Exported ${filename}`);
+    },
+    [channel]
+  );
 
   // Keep Prompt Modal & textarea scroll stable on paste
   useLayoutEffect(() => {
@@ -1917,7 +1941,7 @@ export function LeadsSubPage({
                     className="fixed inset-0 z-20"
                     onClick={() => setShowExportMenu(false)}
                   />
-                  <div className="absolute right-0 mt-2 w-44 rounded-xl border border-white/10 bg-slate-900 p-1 shadow-2xl z-30 text-xs">
+                  <div className="absolute right-0 mt-2 w-48 rounded-xl border border-white/10 bg-slate-900 p-1 shadow-2xl z-30 text-xs">
                     <button
                       type="button"
                       onClick={() => {
@@ -1940,6 +1964,17 @@ export function LeadsSubPage({
                       <FileCode className="w-4 h-4 text-indigo-400" />
                       <span>Download JSON</span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        exportChannelData(channel, 'md', leads);
+                        setShowExportMenu(false);
+                      }}
+                      className="w-full px-3 py-2 text-left rounded-lg hover:bg-white/10 text-slate-200 hover:text-white flex items-center gap-2 transition"
+                    >
+                      <FileText className="w-4 h-4 text-emerald-300" />
+                      <span>Download All MD</span>
+                    </button>
                   </div>
                 </>
               )}
@@ -1947,13 +1982,23 @@ export function LeadsSubPage({
 
             <button
               type="button"
-              onClick={() => exportChannelData(channel, 'md', leads)}
+              onClick={() => {
+                if (onOpenExportLeadMd) {
+                  onOpenExportLeadMd(Array.from(selectedLeadIds));
+                } else {
+                  exportChannelData(channel, 'md', leads);
+                }
+              }}
               disabled={leads.length === 0}
-              title="Export all leads as Markdown (Prompt + 4-Step Sequence with sent marks)"
+              title="Choose 1, multiple, or all leads and export their Prompt & Day 0, 4, 8, 14 sequence (.md)"
               className="px-3.5 py-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 text-emerald-200 hover:text-white text-xs font-medium flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5 text-emerald-400" />
-              <span>Export MD</span>
+              <span>
+                {selectedLeadIds.size > 0
+                  ? `Export MD (${selectedLeadIds.size})`
+                  : 'Export MD'}
+              </span>
             </button>
           </div>
         </div>
@@ -2014,7 +2059,7 @@ export function LeadsSubPage({
                   </th>
                   <th className="py-3 px-4 text-left">Prospect Name</th>
                   <th className="py-3 px-4 text-left w-72">Prompt &amp; Sequence</th>
-                  <th className="py-3 px-4 text-right w-20">Action</th>
+                  <th className="py-3 px-4 text-right w-24">Action</th>
                 </tr>
               </thead>
               <SortableContext
@@ -2049,6 +2094,7 @@ export function LeadsSubPage({
                         onOpenEditPrompt={handleOpenEditPrompt}
                         onOpenEditSequence={handleOpenEditSequence}
                         onOpenEvidence={handleOpenEvidence}
+                        onExportLeadMd={handleExportLeadMd}
                         onDeleteLead={handleDeleteLead}
                       />
                     ))

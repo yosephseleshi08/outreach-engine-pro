@@ -1447,7 +1447,9 @@ export function validateChannelLink(
 }
 
 
-interface SequenceStepExport {
+export interface SequenceStepExport {
+  dayNumber: 0 | 4 | 8 | 14;
+  shortLabel: string;
   label: string;
   message: string;
   sent: boolean;
@@ -1459,6 +1461,205 @@ function formatMarkdownBlockquote(text: string): string {
     .split(/\r?\n/)
     .map((line) => (line.trim().length > 0 ? `> ${line}` : '>'))
     .join('\n');
+}
+
+export function getLeadPromptText(lead: ChannelLead): string {
+  return (
+    lead.prompt ||
+    lead.leadAnalysis ||
+    (lead.customPitch && lead.customPitch !== lead.initialDM ? lead.customPitch : '') ||
+    ''
+  ).trim();
+}
+
+export function getLeadSequenceSteps(lead: ChannelLead): SequenceStepExport[] {
+  const followupCount = typeof lead.followupCount === 'number' ? lead.followupCount : 0;
+
+  const step1Sent = Boolean(
+    lead.initialSentDate ||
+      lead.dmSent ||
+      lead.dmSentAt ||
+      lead.followup1SentDate ||
+      lead.followup2SentDate ||
+      lead.followup3SentDate ||
+      followupCount >= 1
+  );
+  const step2Sent = Boolean(
+    lead.followup1SentDate ||
+      lead.followup2SentDate ||
+      lead.followup3SentDate ||
+      followupCount >= 1
+  );
+  const step3Sent = Boolean(
+    lead.followup2SentDate || lead.followup3SentDate || followupCount >= 2
+  );
+  const step4Sent = Boolean(lead.followup3SentDate || followupCount >= 3);
+
+  return [
+    {
+      dayNumber: 0,
+      shortLabel: 'Day 0',
+      label: 'Day 0 — Initial DM Pitch Hook',
+      message: (lead.initialDM || lead.customPitch || lead.stagedDmMiniPitch || '').trim(),
+      sent: step1Sent,
+      sentDate: toCleanDateStr(lead.initialSentDate) || toCleanDateStr(lead.dmSentAt),
+    },
+    {
+      dayNumber: 4,
+      shortLabel: 'Day 4',
+      label: 'Day 4 — Follow-Up (Value Check-In)',
+      message: (lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '').trim(),
+      sent: step2Sent,
+      sentDate: toCleanDateStr(lead.followup1SentDate),
+    },
+    {
+      dayNumber: 8,
+      shortLabel: 'Day 8',
+      label: 'Day 8 — Follow-Up (Social Proof / Case Study)',
+      message: (lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '').trim(),
+      sent: step3Sent,
+      sentDate: toCleanDateStr(lead.followup2SentDate),
+    },
+    {
+      dayNumber: 14,
+      shortLabel: 'Day 14',
+      label: 'Day 14 — Breakup (Final Nudge / 60s Loom)',
+      message: (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim(),
+      sent: step4Sent,
+      sentDate: toCleanDateStr(lead.followup3SentDate),
+    },
+  ];
+}
+
+export function buildLeadMarkdownFileName(lead: ChannelLead): string {
+  const safeId = String(lead.id || 'lead')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, '_');
+  const safeName = String(lead.name || 'unnamed')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 48);
+  return `${safeId}${safeName ? `_${safeName}` : ''}.md`;
+}
+
+/**
+ * Generates a standalone Markdown file for a single lead containing
+ * its Prompt and full Day 0, Day 4, Day 8, and Day 14 sequence pitch.
+ */
+export function generateSingleLeadMarkdown(
+  lead: ChannelLead,
+  channelOverride?: MultiChannelType
+): string {
+  const workspaceName = getChannelLabel(channelOverride || lead.channel);
+  const exportDate = getLocalTodayStr();
+  const promptText = getLeadPromptText(lead);
+  const steps = getLeadSequenceSteps(lead);
+
+  const metaLines: string[] = [
+    `- **Lead ID:** ${lead.id}`,
+    `- **Workspace:** ${workspaceName}`,
+  ];
+  if (lead.voiceType) metaLines.push(`- **Voice Type:** ${lead.voiceType}`);
+  if (lead.link) metaLines.push(`- **Primary Link:** ${lead.link}`);
+  if (lead.instagram) metaLines.push(`- **Instagram:** ${lead.instagram}`);
+  if (lead.facebook) metaLines.push(`- **Facebook:** ${lead.facebook}`);
+  if (lead.email) metaLines.push(`- **Email:** ${lead.email}`);
+  if (lead.city) metaLines.push(`- **City:** ${lead.city}`);
+  if (lead.scheduledDate) {
+    metaLines.push(`- **Scheduled Date:** ${toCleanDateStr(lead.scheduledDate) || lead.scheduledDate}`);
+  }
+  if (lead.leadStatus) metaLines.push(`- **Status:** ${lead.leadStatus}`);
+  metaLines.push(`- **Exported:** ${exportDate}`);
+
+  const lines: string[] = [
+    `# ${lead.id} — ${lead.name || 'Unnamed Lead'}`,
+    '',
+    ...metaLines,
+    '',
+    '---',
+    '',
+    '## Prompt',
+    '',
+    promptText ? formatMarkdownBlockquote(promptText) : '_No prompt saved._',
+    '',
+    '---',
+    '',
+    '## 4-Step Outreach Sequence (Day 0, Day 4, Day 8, Day 14)',
+    '',
+  ];
+
+  for (const step of steps) {
+    const sentBadge = step.sent
+      ? `✅ Sent${step.sentDate ? ` (${step.sentDate})` : ''}`
+      : '⬜ Not Sent';
+    lines.push(`### ${step.label} — ${sentBadge}`);
+    lines.push('');
+    lines.push(step.message ? formatMarkdownBlockquote(step.message) : '> _No message written._');
+    lines.push('');
+  }
+
+  return lines.join('\n').trimEnd() + '\n';
+}
+
+export function exportSingleLeadMarkdown(
+  lead: ChannelLead,
+  channelOverride?: MultiChannelType
+): string {
+  const mdContent = generateSingleLeadMarkdown(lead, channelOverride);
+  const filename = buildLeadMarkdownFileName(lead);
+  const blob = new Blob([mdContent], { type: 'text/markdown;charset=utf-8;' });
+  downloadBlob(blob, filename);
+  return filename;
+}
+
+export function exportSelectedLeadsMarkdown(
+  channel: MultiChannelType,
+  selectedLeads: ChannelLead[],
+  mode: 'individual' | 'combined' = 'combined'
+): { exportedCount: number; filenames: string[] } {
+  if (selectedLeads.length === 0) {
+    return { exportedCount: 0, filenames: [] };
+  }
+
+  const ordered = [...selectedLeads].sort((a, b) => {
+    const diff = (a.numericId || 0) - (b.numericId || 0);
+    if (diff !== 0) return diff;
+    return (a.sortOrder || 0) - (b.sortOrder || 0);
+  });
+
+  if (ordered.length === 1) {
+    const filename = exportSingleLeadMarkdown(ordered[0], channel);
+    return { exportedCount: 1, filenames: [filename] };
+  }
+
+  if (mode === 'combined') {
+    const timestamp = getLocalTodayStr();
+    const filename = `${channel}_selected_${ordered.length}_leads_${timestamp}.md`;
+    const mdContent = generateChannelMarkdown(channel, ordered);
+    const blob = new Blob([mdContent], { type: 'text/markdown;charset=utf-8;' });
+    downloadBlob(blob, filename);
+    return { exportedCount: ordered.length, filenames: [filename] };
+  }
+
+  const filenames: string[] = [];
+  ordered.forEach((lead, index) => {
+    const filename = buildLeadMarkdownFileName(lead);
+    filenames.push(filename);
+    const trigger = () => {
+      const mdContent = generateSingleLeadMarkdown(lead, channel);
+      const blob = new Blob([mdContent], { type: 'text/markdown;charset=utf-8;' });
+      downloadBlob(blob, filename);
+    };
+    if (index === 0) {
+      trigger();
+    } else {
+      window.setTimeout(trigger, index * 140);
+    }
+  });
+
+  return { exportedCount: ordered.length, filenames };
 }
 
 /**
@@ -1484,61 +1685,8 @@ export function generateChannelMarkdown(
   ];
 
   for (const lead of orderedLeads) {
-    const promptText = (
-      lead.prompt ||
-      lead.leadAnalysis ||
-      (lead.customPitch && lead.customPitch !== lead.initialDM ? lead.customPitch : '') ||
-      ''
-    ).trim();
-
-    const followupCount = typeof lead.followupCount === 'number' ? lead.followupCount : 0;
-
-    const step1Sent = Boolean(
-      lead.initialSentDate ||
-        lead.dmSent ||
-        lead.dmSentAt ||
-        lead.followup1SentDate ||
-        lead.followup2SentDate ||
-        lead.followup3SentDate ||
-        followupCount >= 1
-    );
-    const step2Sent = Boolean(
-      lead.followup1SentDate ||
-        lead.followup2SentDate ||
-        lead.followup3SentDate ||
-        followupCount >= 1
-    );
-    const step3Sent = Boolean(
-      lead.followup2SentDate || lead.followup3SentDate || followupCount >= 2
-    );
-    const step4Sent = Boolean(lead.followup3SentDate || followupCount >= 3);
-
-    const steps: SequenceStepExport[] = [
-      {
-        label: 'Step 1: Initial DM (Day 0 Pitch Hook)',
-        message: (lead.initialDM || lead.customPitch || lead.stagedDmMiniPitch || '').trim(),
-        sent: step1Sent,
-        sentDate: toCleanDateStr(lead.initialSentDate) || toCleanDateStr(lead.dmSentAt),
-      },
-      {
-        label: 'Step 2: Day 4 Follow-Up (Value Check-In)',
-        message: (lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '').trim(),
-        sent: step2Sent,
-        sentDate: toCleanDateStr(lead.followup1SentDate),
-      },
-      {
-        label: 'Step 3: Day 8 Follow-Up (Social Proof / Case Study)',
-        message: (lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '').trim(),
-        sent: step3Sent,
-        sentDate: toCleanDateStr(lead.followup2SentDate),
-      },
-      {
-        label: 'Step 4: Day 14 Breakup (Final Nudge / 60s Loom)',
-        message: (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim(),
-        sent: step4Sent,
-        sentDate: toCleanDateStr(lead.followup3SentDate),
-      },
-    ];
+    const promptText = getLeadPromptText(lead);
+    const steps = getLeadSequenceSteps(lead);
 
     const metaParts: string[] = [];
     if (lead.link) metaParts.push(`**Link:** ${lead.link}`);
