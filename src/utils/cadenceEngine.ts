@@ -8,7 +8,14 @@ import {
   shiftDueDateOffRestDay,
 } from './leadLifecycle';
 export { addCadenceDays };
-import { appendDispatchEntry, resolveLeadDispatchChannel } from './dispatchLog';
+import {
+  appendDispatchEntry,
+  resolveLeadDispatchChannel,
+  SYSTEM_VERSION_CUTOFF_DATE,
+  getLeadDay0Date,
+  resolveLeadSystemVersion,
+} from './dispatchLog';
+export { SYSTEM_VERSION_CUTOFF_DATE, getLeadDay0Date, resolveLeadSystemVersion };
 import { lockObligationOnFirstDispatch } from './dailyObligation';
 import {
   isLeadOutOfAutomatedSequence,
@@ -270,22 +277,21 @@ export function isLeadDismissedToday(lead: ChannelLead): boolean {
 }
 
 /**
+ * Instagram leads are strictly 1-touch (Day 0 Initial DM only; no D4/D8/D14 follow-ups).
+ * Combined/Email leads keep the 4-step D0/D4/D8/D14 cadence.
+ */
+export function isSingleTouchInstagram(lead?: Partial<ChannelLead> | null): boolean {
+  if (!lead) return false;
+  return Boolean(lead.channel === 'instagram' || getLeadInstagram(lead as ChannelLead));
+}
+
+/**
  * Cadence Transition: Mark initial outreach as Sent.
- * Automatically schedules Closed-System 4/8/14 Follow-Up timeline:
- * - Day 4: Value Check-In (kitchen ticket PDF)
- * - Day 8: Social Proof / Case Study (12% jump in takeout)
- * - Day 14: Final Nudge / Breakup (60-second Loom)
+ * - Instagram: 1-touch only -> completes Day 0 directly to 'closed_no_reply' with no follow-up dates.
+ * - Email/Combined: automatically schedules Closed-System 4/8/14 Follow-Up timeline.
  */
 export function markInitialSent(lead: ChannelLead, sentDate = getLocalTodayStr()): ChannelLead {
   const normSentDate = normalizeToLocalDateStr(sentDate) || getLocalTodayStr();
-  const existingFu1 = normalizeToLocalDateStr(lead.followup1Date);
-  const existingFu2 = normalizeToLocalDateStr(lead.followup2Date);
-  const existingFu3 = normalizeToLocalDateStr(lead.followup3Date);
-  const calculated = calculateCadenceFollowupDates(normSentDate, resolvePauseChannel(lead));
-  const fu1 = existingFu1 || calculated.followup1Date;
-  const fu2 = existingFu2 || calculated.followup2Date;
-  const fu3 = existingFu3 || calculated.followup3Date;
-
   const nowIso = new Date().toISOString();
 
   lockObligationOnFirstDispatch(normSentDate);
@@ -299,7 +305,47 @@ export function markInitialSent(lead: ChannelLead, sentDate = getLocalTodayStr()
     source: 'live',
   });
 
-  return {
+  if (isSingleTouchInstagram(lead)) {
+    const isProtectedOrTerminal =
+      isProtectedPostReplyStatus(lead.leadStatus) || isTerminalLeadStatus(lead.leadStatus);
+
+    const nextLead: ChannelLead = {
+      ...lead,
+      initialSentDate: normSentDate,
+      dispatchDate: normSentDate,
+      dispatchedAt: lead.dmSentAt || nowIso,
+      status: 'dispatched',
+      dmSent: true,
+      dmSentAt: lead.dmSentAt || nowIso,
+      followup1Date: lead.followup1SentDate ? lead.followup1Date : undefined,
+      followup2Date: lead.followup2SentDate ? lead.followup2Date : undefined,
+      followup3Date: lead.followup3SentDate ? lead.followup3Date : undefined,
+      followupCount:
+        typeof lead.followupCount === 'number' && lead.followupCount > 0 ? lead.followupCount : 0,
+      scheduledDate: undefined,
+      leadStatus: isProtectedOrTerminal ? lead.leadStatus : 'closed_no_reply',
+      cadenceStatus: 'completed',
+      cancelledReason: undefined,
+      cancelledAt: undefined,
+      isCompleted: true,
+      completedAt: lead.completedAt || nowIso,
+      dismissedDate: undefined,
+    };
+    return {
+      ...nextLead,
+      system_version: resolveLeadSystemVersion(nextLead),
+    };
+  }
+
+  const existingFu1 = normalizeToLocalDateStr(lead.followup1Date);
+  const existingFu2 = normalizeToLocalDateStr(lead.followup2Date);
+  const existingFu3 = normalizeToLocalDateStr(lead.followup3Date);
+  const calculated = calculateCadenceFollowupDates(normSentDate, resolvePauseChannel(lead));
+  const fu1 = existingFu1 || calculated.followup1Date;
+  const fu2 = existingFu2 || calculated.followup2Date;
+  const fu3 = existingFu3 || calculated.followup3Date;
+
+  const nextLead: ChannelLead = {
     ...lead,
     initialSentDate: normSentDate,
     dispatchDate: normSentDate,
@@ -320,6 +366,10 @@ export function markInitialSent(lead: ChannelLead, sentDate = getLocalTodayStr()
     cancelledAt: undefined,
     isCompleted: false,
     dismissedDate: undefined, // Clear dismissal on action
+  };
+  return {
+    ...nextLead,
+    system_version: resolveLeadSystemVersion(nextLead),
   };
 }
 
@@ -620,6 +670,18 @@ export function resolveLeadCadenceStep(
     };
   }
 
+  // Instagram = single D0 touch only (once sent, never queued for D4/D8/D14)
+  if (isSingleTouchInstagram(lead)) {
+    const days = effectiveInitial ? Math.max(0, getDayDifference(today, effectiveInitial)) : 0;
+    return {
+      stageNumber: null,
+      step: null,
+      daysSinceInitial: days,
+      effectiveInitialSentDate: effectiveInitial,
+      isFollowupDue: false,
+    };
+  }
+
   if (fuCount >= 3) {
     const days = effectiveInitial ? Math.max(0, getDayDifference(today, effectiveInitial)) : 14;
     return {
@@ -754,7 +816,7 @@ export function setDay3Reminder(lead: ChannelLead, daysAhead = 4): ChannelLead {
  * Reverts an initial send back to un-sent status if clicked accidentally.
  */
 export function revertInitialSent(lead: ChannelLead): ChannelLead {
-  return {
+  const reverted: ChannelLead = {
     ...lead,
     initialSentDate: undefined,
     dispatchDate: undefined,
@@ -768,6 +830,10 @@ export function revertInitialSent(lead: ChannelLead): ChannelLead {
     followupCount: 0,
     leadStatus: 'uncontacted',
     isCompleted: false,
+  };
+  return {
+    ...reverted,
+    system_version: resolveLeadSystemVersion(reverted),
   };
 }
 
@@ -1304,8 +1370,27 @@ export function autoScheduleLeads(
     const emailOnly = isEmailOnlyLead(lead);
 
     if (assignments[lead.id]) {
+      const isIg = channel === 'instagram' || isSingleTouchInstagram(lead);
+      if (isIg) {
+        const nextLead: ChannelLead = {
+          ...lead,
+          scheduledDate: assignments[lead.id],
+          followup1Date: lead.followup1SentDate ? lead.followup1Date : undefined,
+          followup2Date: lead.followup2SentDate ? lead.followup2Date : undefined,
+          followup3Date: lead.followup3SentDate ? lead.followup3Date : undefined,
+          warmupStatus: emailOnly ? 'warmed' : (lead.warmupStatus || (lead.isWarmedUp ? 'warmed' : 'locked')),
+          isWarmedUp: emailOnly ? true : lead.isWarmedUp,
+          voiceType: assignedVoice,
+          isVoiceTypeOverridden: false,
+          dismissedDate: undefined,
+        };
+        return {
+          ...nextLead,
+          system_version: resolveLeadSystemVersion(nextLead),
+        };
+      }
       const followupDates = calculateCadenceFollowupDates(assignments[lead.id], pauseChannel);
-      return {
+      const nextLead: ChannelLead = {
         ...lead,
         scheduledDate: assignments[lead.id],
         followup1Date: followupDates.followup1Date,
@@ -1317,9 +1402,14 @@ export function autoScheduleLeads(
         isVoiceTypeOverridden: false,
         dismissedDate: undefined,
       };
+      return {
+        ...nextLead,
+        system_version: resolveLeadSystemVersion(nextLead),
+      };
     }
     return {
       ...lead,
+      system_version: resolveLeadSystemVersion(lead),
       warmupStatus: emailOnly ? 'warmed' : lead.warmupStatus,
       isWarmedUp: emailOnly ? true : lead.isWarmedUp,
       voiceType: assignedVoice,

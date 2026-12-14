@@ -565,7 +565,13 @@ export function getOrphanedCadences(
   const todayMs = new Date(ty, tm - 1, td).getTime();
 
   for (const lead of backstage) {
-    if (!lead || lead.cadenceStatus === 'cancelled' || lead.cadenceStatus === 'completed') {
+    if (
+      !lead ||
+      lead.channel === 'instagram' ||
+      lead.archivedFromChannel === 'instagram' ||
+      lead.cadenceStatus === 'cancelled' ||
+      lead.cadenceStatus === 'completed'
+    ) {
       continue;
     }
     if (

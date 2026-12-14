@@ -14,6 +14,7 @@ import {
   getLeadPromptText,
   getLeadSequenceSteps,
 } from '../../utils/channelStorage';
+import { resolveLeadSystemVersion } from '../../utils/dispatchLog';
 
 interface LeadMarkdownExportModalProps {
   isOpen: boolean;
@@ -65,14 +66,14 @@ export function LeadMarkdownExportModal({
 
     for (const lead of orderedLeads) {
       const promptText = getLeadPromptText(lead);
-      const steps = getLeadSequenceSteps(lead);
+      const steps = getLeadSequenceSteps(lead, channel);
       map.set(lead.id, {
         hasPrompt: promptText.length > 0,
         steps,
       });
     }
     return map;
-  }, [orderedLeads]);
+  }, [orderedLeads, channel]);
 
   const filteredLeads = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -170,7 +171,9 @@ export function LeadMarkdownExportModal({
               Choose Leads to Export (.md)
             </h2>
             <p className="text-xs text-slate-400 mt-0.5">
-              Click to choose 1, multiple, or all leads — then click <strong className="text-slate-200">Export MD</strong> to download their Prompt and Day 0, 4, 8, and 14 sequence pitch.
+              {channel === 'instagram'
+                ? 'Click to choose 1, multiple, or all leads — then click Export MD to download their Prompt and Day 0 DM.'
+                : 'Click to choose 1, multiple, or all leads — then click Export MD to download their Prompt and Day 0, 4, 8, and 14 sequence pitch.'}
             </p>
           </div>
           <button
@@ -262,6 +265,20 @@ export function LeadMarkdownExportModal({
                   </div>
 
                   <div className="flex items-center gap-1 shrink-0">
+                    {(() => {
+                      const sysVer = resolveLeadSystemVersion(lead);
+                      return (
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-mono border ${
+                            sysVer === 'new'
+                              ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                              : 'bg-white/[0.03] text-slate-400 border-white/10'
+                          }`}
+                        >
+                          {sysVer}
+                        </span>
+                      );
+                    })()}
                     <span
                       className={`px-1.5 py-0.5 rounded text-[10px] font-mono font-semibold border ${
                         meta.hasPrompt

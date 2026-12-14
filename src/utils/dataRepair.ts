@@ -1,4 +1,5 @@
 import { ChannelLead } from '../types';
+import { resolveLeadSystemVersion } from './dispatchLog';
 import {
   invalidateHostileSuppressionCache,
   isProtectedPostReplyStatus,
@@ -338,9 +339,23 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
     }
   }
 
-  const hasAll4 = Boolean(initMsg && day4Msg && day8Msg && day14Msg);
-  if (Boolean(next.isSequenceConfigured) !== hasAll4) {
-    next.isSequenceConfigured = hasAll4;
+  const isIgSingleTouch =
+    next.channel === 'instagram' ||
+    /^IG-/i.test(String(next.id || '')) ||
+    (Boolean(next.instagram) && !next.email && !next.facebook);
+
+  const hasSeqConfigured = isIgSingleTouch
+    ? Boolean(initMsg)
+    : Boolean(initMsg && day4Msg && day8Msg && day14Msg);
+
+  if (Boolean(next.isSequenceConfigured) !== hasSeqConfigured) {
+    next.isSequenceConfigured = hasSeqConfigured;
+    changed = true;
+  }
+
+  const expectedSystemVersion = resolveLeadSystemVersion(next);
+  if (next.system_version !== expectedSystemVersion) {
+    next.system_version = expectedSystemVersion;
     changed = true;
   }
 
@@ -461,17 +476,32 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
         changed = true;
       }
 
-      if (!normF1Date) {
-        next.followup1Date = addLocalWorkingDays(inferredInitial, 4, pauseChannel);
-        changed = true;
-      }
-      if (!normF2Date) {
-        next.followup2Date = addLocalWorkingDays(inferredInitial, 8, pauseChannel);
-        changed = true;
-      }
-      if (!normF3Date) {
-        next.followup3Date = addLocalWorkingDays(inferredInitial, 14, pauseChannel);
-        changed = true;
+      if (isIgSingleTouch) {
+        if (next.followup1Date && !next.followup1SentDate) {
+          next.followup1Date = undefined;
+          changed = true;
+        }
+        if (next.followup2Date && !next.followup2SentDate) {
+          next.followup2Date = undefined;
+          changed = true;
+        }
+        if (next.followup3Date && !next.followup3SentDate) {
+          next.followup3Date = undefined;
+          changed = true;
+        }
+      } else {
+        if (!normF1Date) {
+          next.followup1Date = addLocalWorkingDays(inferredInitial, 4, pauseChannel);
+          changed = true;
+        }
+        if (!normF2Date) {
+          next.followup2Date = addLocalWorkingDays(inferredInitial, 8, pauseChannel);
+          changed = true;
+        }
+        if (!normF3Date) {
+          next.followup3Date = addLocalWorkingDays(inferredInitial, 14, pauseChannel);
+          changed = true;
+        }
       }
     }
 
@@ -492,7 +522,25 @@ export function normalizeExistingLeadCadence<T extends Partial<ChannelLead> & Re
         next.status = 'dispatched';
         changed = true;
       }
-      if (fuCount >= 3) {
+      if (isIgSingleTouch) {
+        // Instagram completes after single Day 0 touch
+        if (!next.isCompleted) {
+          next.isCompleted = true;
+          changed = true;
+        }
+        if (next.cadenceStatus !== 'completed') {
+          next.cadenceStatus = 'completed';
+          changed = true;
+        }
+        if (!isProtectedOrTerminal && next.leadStatus !== 'closed_no_reply') {
+          next.leadStatus = 'closed_no_reply';
+          changed = true;
+        }
+        if (next.scheduledDate) {
+          next.scheduledDate = undefined;
+          changed = true;
+        }
+      } else if (fuCount >= 3) {
         if (!next.isCompleted) {
           next.isCompleted = true;
           changed = true;

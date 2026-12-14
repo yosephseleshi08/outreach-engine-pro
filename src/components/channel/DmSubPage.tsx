@@ -146,31 +146,38 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
   const handleSavePitch = () => {
     if (!selectedLeadId) return;
 
-    const trimmedInitial = initialDraft.trim();
-    const trimmed7 = followup7Draft.trim();
-    const trimmed14 = followup14Draft.trim();
-    const trimmed30 = breakup30Draft.trim();
+    const targetLead = leads.find((l) => l.id === selectedLeadId);
+    const isIgLead = channel === 'instagram' || targetLead?.channel === 'instagram';
 
-    const isAll4 = Boolean(trimmedInitial && trimmed7 && trimmed14 && trimmed30);
-    const hasAnyStep = Boolean(trimmedInitial || trimmed7 || trimmed14 || trimmed30);
+    const trimmedInitial = initialDraft.trim();
+    const trimmed7 = isIgLead ? '' : followup7Draft.trim();
+    const trimmed14 = isIgLead ? '' : followup14Draft.trim();
+    const trimmed30 = isIgLead ? '' : breakup30Draft.trim();
+
+    const isReady = isIgLead
+      ? Boolean(trimmedInitial)
+      : Boolean(trimmedInitial && trimmed7 && trimmed14 && trimmed30);
+    const hasAnyStep = isIgLead
+      ? Boolean(trimmedInitial)
+      : Boolean(trimmedInitial || trimmed7 || trimmed14 || trimmed30);
 
     const updated = leads.map((l) => {
       if (l.id === selectedLeadId) {
         return {
           ...l,
           initialDM: trimmedInitial || undefined,
-          stagedDmMiniPitch: trimmedInitial || undefined,
-          followupDM_Day4: trimmed7 || undefined,
-          followupDM_Day7: trimmed7 || undefined,
-          followupDM_Day8: trimmed14 || undefined,
-          followupDM_Day14: trimmed14 || undefined,
-          breakupDM_Day14: trimmed30 || undefined,
-          breakupDM_Day30: trimmed30 || undefined,
-          followup3DM: trimmed7 || undefined,
-          followup7DM: trimmed14 || undefined,
+          stagedDmMiniPitch: trimmedInitial || l.stagedDmMiniPitch,
+          followupDM_Day4: isIgLead ? l.followupDM_Day4 : (trimmed7 || undefined),
+          followupDM_Day7: isIgLead ? l.followupDM_Day7 : (trimmed7 || undefined),
+          followupDM_Day8: isIgLead ? l.followupDM_Day8 : (trimmed14 || undefined),
+          followupDM_Day14: isIgLead ? l.followupDM_Day14 : (trimmed14 || undefined),
+          breakupDM_Day14: isIgLead ? l.breakupDM_Day14 : (trimmed30 || undefined),
+          breakupDM_Day30: isIgLead ? l.breakupDM_Day30 : (trimmed30 || undefined),
+          followup3DM: isIgLead ? l.followup3DM : (trimmed7 || undefined),
+          followup7DM: isIgLead ? l.followup7DM : (trimmed14 || undefined),
           customPitch: trimmedInitial || l.customPitch,
-          pitchSavedAt: hasAnyStep ? new Date().toISOString() : undefined,
-          isSequenceConfigured: isAll4,
+          pitchSavedAt: hasAnyStep ? new Date().toISOString() : l.pitchSavedAt,
+          isSequenceConfigured: isReady,
         };
       }
       return l;
@@ -265,6 +272,9 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
   };
 
   const getSequenceStepCount = (lead: ChannelLead) => {
+    if (channel === 'instagram' || lead.channel === 'instagram') {
+      return (lead.initialDM || lead.customPitch || '').trim() ? 1 : 0;
+    }
     let count = 0;
     if (lead.initialDM || lead.customPitch) count++;
     if (lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM) count++;
@@ -511,19 +521,31 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                     <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                       <div className="flex items-center gap-2">
                         <span className="font-bold text-slate-300 font-mono text-[11px]">
-                          Cadence Status:
+                          {channel === 'instagram' || lead.channel === 'instagram' ? 'Day 0 DM Status:' : 'Cadence Status:'}
                         </span>
-                        <span
-                          className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
-                            stepCount === 4
-                              ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                              : stepCount > 0
-                              ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                              : 'bg-white/5 text-slate-400 border-white/10'
-                          }`}
-                        >
-                          {stepCount === 4 ? '✓ 4/4 Steps Ready' : `${stepCount}/4 Steps Set`}
-                        </span>
+                        {channel === 'instagram' || lead.channel === 'instagram' ? (
+                          <span
+                            className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                              stepCount >= 1
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : 'bg-white/5 text-slate-400 border-white/10'
+                            }`}
+                          >
+                            {stepCount >= 1 ? '✓ Day 0 DM Ready (1-Touch)' : '0/1 Day 0 DM Set'}
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border ${
+                              stepCount === 4
+                                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                : stepCount > 0
+                                ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                                : 'bg-white/5 text-slate-400 border-white/10'
+                            }`}
+                          >
+                            {stepCount === 4 ? '✓ 4/4 Steps Ready' : `${stepCount}/4 Steps Set`}
+                          </span>
+                        )}
                       </div>
 
                       {initialMsg && (
@@ -576,14 +598,22 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                     </div>
 
                     <div className="flex items-center gap-2 flex-wrap self-end sm:self-auto">
-                      {/* Write/Edit 4-Step Cadence */}
+                      {/* Write/Edit DM or 4-Step Cadence */}
                       <button
                         type="button"
                         onClick={() => handleOpenPitchEditor(lead)}
                         className="px-3 py-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-200 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5 border border-white/10"
                       >
                         <Edit3 className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{stepCount > 0 ? 'Edit 4-Step' : 'Write 4-Step'}</span>
+                        <span>
+                          {channel === 'instagram' || lead.channel === 'instagram'
+                            ? stepCount > 0
+                              ? 'Edit Day 0 DM'
+                              : 'Write Day 0 DM'
+                            : stepCount > 0
+                            ? 'Edit 4-Step'
+                            : 'Write 4-Step'}
+                        </span>
                       </button>
 
                       {/* Prompt Hub */}
@@ -675,11 +705,15 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                     {selectedLead.id}
                   </span>
                   <h3 className="text-base sm:text-lg font-bold text-white font-['Outfit']">
-                    4-Step Cadence: {selectedLead.name}
+                    {channel === 'instagram' || selectedLead.channel === 'instagram'
+                      ? `Day 0 Initial DM: ${selectedLead.name}`
+                      : `4-Step Cadence: ${selectedLead.name}`}
                   </h3>
                 </div>
                 <p className="text-xs text-slate-400 mt-1">
-                  Draft all 4 touchpoints across the cadence for {getChannelLabel(channel)}. Each message is intelligently routed based on prospect channels.
+                  {channel === 'instagram' || selectedLead.channel === 'instagram'
+                    ? 'Instagram uses a single Day 0 touchpoint only (no D4/D8/D14 follow-ups).'
+                    : `Draft all 4 touchpoints across the cadence for ${getChannelLabel(channel)}. Each message is intelligently routed based on prospect channels.`}
                 </p>
               </div>
               <button
@@ -712,64 +746,66 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
               )}
             </div>
 
-            {/* Cadence Steps Navigation Tabs */}
-            <div className="flex border-b border-white/10 gap-1.5 overflow-x-auto no-scrollbar">
-              <button
-                type="button"
-                onClick={() => setActiveStepTab('all')}
-                className={`pb-2 px-3 text-xs font-semibold border-b-2 whitespace-nowrap transition ${
-                  activeStepTab === 'all'
-                    ? 'border-indigo-500 text-indigo-300'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                All 4 Steps
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveStepTab('step1')}
-                className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
-                  activeStepTab === 'step1'
-                    ? 'border-indigo-500 text-indigo-300'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <span>1. Initial DM (Day 0)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveStepTab('step2')}
-                className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
-                  activeStepTab === 'step2'
-                    ? 'border-amber-500 text-amber-300'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <span>2. Day 7 Follow-Up</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveStepTab('step3')}
-                className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
-                  activeStepTab === 'step3'
-                    ? 'border-purple-500 text-purple-300'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <span>3. Day 14 Follow-Up</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveStepTab('step4')}
-                className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
-                  activeStepTab === 'step4'
-                    ? 'border-rose-500 text-rose-300'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <span>4. Day 30 Breakup</span>
-              </button>
-            </div>
+            {/* Cadence Steps Navigation Tabs (Hidden on Instagram single-touch) */}
+            {channel !== 'instagram' && selectedLead.channel !== 'instagram' && (
+              <div className="flex border-b border-white/10 gap-1.5 overflow-x-auto no-scrollbar">
+                <button
+                  type="button"
+                  onClick={() => setActiveStepTab('all')}
+                  className={`pb-2 px-3 text-xs font-semibold border-b-2 whitespace-nowrap transition ${
+                    activeStepTab === 'all'
+                      ? 'border-indigo-500 text-indigo-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  All 4 Steps
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStepTab('step1')}
+                  className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
+                    activeStepTab === 'step1'
+                      ? 'border-indigo-500 text-indigo-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>1. Initial DM (Day 0)</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStepTab('step2')}
+                  className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
+                    activeStepTab === 'step2'
+                      ? 'border-amber-500 text-amber-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>2. Day 4 Follow-Up</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStepTab('step3')}
+                  className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
+                    activeStepTab === 'step3'
+                      ? 'border-purple-500 text-purple-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>3. Day 8 Follow-Up</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveStepTab('step4')}
+                  className={`pb-2 px-2.5 text-xs font-semibold border-b-2 whitespace-nowrap transition flex items-center gap-1 ${
+                    activeStepTab === 'step4'
+                      ? 'border-rose-500 text-rose-300'
+                      : 'border-transparent text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  <span>4. Day 14 Breakup</span>
+                </button>
+              </div>
+            )}
 
             {/* Editor Forms with Limits */}
             <div className="space-y-4">
@@ -807,8 +843,8 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                 );
               })()}
 
-              {/* Step 2: Day 7 Follow-Up - Limit: under 60 words */}
-              {(activeStepTab === 'all' || activeStepTab === 'step2') && (() => {
+              {/* Step 2: Day 4 Follow-Up - Limit: under 60 words (Combined/Email only) */}
+              {channel !== 'instagram' && selectedLead.channel !== 'instagram' && (activeStepTab === 'all' || activeStepTab === 'step2') && (() => {
                 const words = followup7Draft.trim().split(/\s+/).filter(Boolean).length;
                 const isOverLimit = words > 60;
                 const channelLabel = getTouchpointLabel(selectedLead, 1);
@@ -841,8 +877,8 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                 );
               })()}
 
-              {/* Step 3: Day 14 Follow-Up - Limit: under 60 words */}
-              {(activeStepTab === 'all' || activeStepTab === 'step3') && (() => {
+              {/* Step 3: Day 8 Follow-Up - Limit: under 60 words (Combined/Email only) */}
+              {channel !== 'instagram' && selectedLead.channel !== 'instagram' && (activeStepTab === 'all' || activeStepTab === 'step3') && (() => {
                 const words = followup14Draft.trim().split(/\s+/).filter(Boolean).length;
                 const isOverLimit = words > 60;
                 const channelLabel = getTouchpointLabel(selectedLead, 2);
@@ -875,8 +911,8 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                 );
               })()}
 
-              {/* Step 4: Day 30 Breakup - Limit: under 60 words */}
-              {(activeStepTab === 'all' || activeStepTab === 'step4') && (() => {
+              {/* Step 4: Day 14 Breakup - Limit: under 60 words (Combined/Email only) */}
+              {channel !== 'instagram' && selectedLead.channel !== 'instagram' && (activeStepTab === 'all' || activeStepTab === 'step4') && (() => {
                 const words = breakup30Draft.trim().split(/\s+/).filter(Boolean).length;
                 const isOverLimit = words > 60;
                 const channelLabel = getTouchpointLabel(selectedLead, 3);
@@ -924,7 +960,11 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                 onClick={handleSavePitch}
                 className="px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow-lg shadow-indigo-600/30 flex items-center gap-1.5 cursor-pointer"
               >
-                <span>Save 4-Step Cadence</span>
+                <span>
+                  {channel === 'instagram' || selectedLead.channel === 'instagram'
+                    ? 'Save Day 0 DM'
+                    : 'Save 4-Step Cadence'}
+                </span>
               </button>
             </div>
           </div>

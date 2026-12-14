@@ -8,7 +8,6 @@ import {
   ZoomIn,
   RefreshCw,
   AlertCircle,
-  CheckCircle2,
 } from 'lucide-react';
 import { ChannelLead, EvidenceImage } from '../types';
 import {
@@ -17,7 +16,6 @@ import {
   getLeadEvidenceImages,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
-  upscaleAndAddEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
   deleteEvidenceImageFromLead,
   downloadEvidenceImage,
@@ -36,12 +34,10 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
   onClose,
   onUpdateLead,
 }) => {
-  const [processingMode, setProcessingMode] = useState<'idle' | 'upload' | 'upscale'>('idle');
+  const [processingMode, setProcessingMode] = useState<'idle' | 'upload'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [zoomedImage, setZoomedImage] = useState<{ image: EvidenceImage; index: number } | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
-  const upscaleInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   if (!isOpen || !lead) return null;
@@ -52,7 +48,6 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setErrorMsg(null);
-    setStatusMsg(null);
     setProcessingMode('upload');
     try {
       const { updatedLead, addedCount, errors } = await addEvidenceImagesToLead(
@@ -71,35 +66,9 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
     }
   };
 
-  const handleUpscaleFiles = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    setErrorMsg(null);
-    setStatusMsg(null);
-    setProcessingMode('upscale');
-    try {
-      const { updatedLead, addedCount, upscaledCount, errors, warnings, lastOutputSize } =
-        await upscaleAndAddEvidenceImagesToLead(lead, Array.from(fileList));
-      if (addedCount > 0) {
-        onUpdateLead(updatedLead);
-        if (upscaledCount > 0) {
-          const dimText = lastOutputSize ? ` (${lastOutputSize.width}×${lastOutputSize.height})` : '';
-          setStatusMsg(`✨ Upscaled ${upscaledCount} image${upscaledCount === 1 ? '' : 's'} to 4K${dimText} and saved.`);
-        }
-      }
-      const notices = [...warnings, ...errors];
-      if (notices.length > 0) {
-        setErrorMsg(notices.join(' '));
-      }
-    } finally {
-      setProcessingMode('idle');
-      if (upscaleInputRef.current) upscaleInputRef.current.value = '';
-    }
-  };
-
   const handleReplaceFile = async (imageId: string, file: File | undefined) => {
     if (!file) return;
     setErrorMsg(null);
-    setStatusMsg(null);
     setProcessingMode('upload');
     try {
       const { updatedLead, error } = await replaceEvidenceImageOnLead(lead, imageId, file);
@@ -180,23 +149,6 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           </div>
         )}
 
-        {/* 4K Success Notice */}
-        {statusMsg && (
-          <div className="p-3 rounded-xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 text-xs flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{statusMsg}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setStatusMsg(null)}
-              className="text-emerald-300 hover:text-white cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
-
         {/* Hidden multi-file upload input */}
         <input
           ref={uploadInputRef}
@@ -205,16 +157,6 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           multiple
           className="hidden"
           onChange={(e) => handleUploadFiles(e.target.files)}
-        />
-
-        {/* Hidden multi-file 4K upscale input */}
-        <input
-          ref={upscaleInputRef}
-          type="file"
-          accept="image/png,image/jpeg,image/jpg,image/webp,.png,.jpg,.jpeg,.webp"
-          multiple
-          className="hidden"
-          onChange={(e) => handleUpscaleFiles(e.target.files)}
         />
 
         {/* Evidence Content */}
@@ -228,21 +170,10 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                 No mockup screenshots stored for {lead.name}
               </p>
               <p className="text-xs text-slate-400 mt-1 max-w-md mx-auto">
-                Upload up to {MAX_EVIDENCE_IMAGES} PNG or JPG screenshots here or in the 📸 Evidence tab so they are ready for Day 8 &amp; Day 14 dispatch.
+                Upload up to {MAX_EVIDENCE_IMAGES} raw PNG, JPG, or WebP screenshots here or in the 📸 Evidence tab so they are ready for Day 0 (new) or Day 8 (legacy) dispatch.
               </p>
             </div>
             <div className="flex items-center justify-center gap-2.5 flex-wrap">
-              <button
-                type="button"
-                disabled={isProcessing}
-                onClick={() => upscaleInputRef.current?.click()}
-                className="px-4 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-lg shadow-emerald-600/25 transition cursor-pointer disabled:opacity-60"
-                title="Upscale image locally in browser to 4K (WebGL2 Catmull-Rom + CAS) and save as PNG"
-              >
-                {processingMode === 'upscale' && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                <span>{processingMode === 'upscale' ? 'Upscaling to 4K...' : '✨ Upscale to 4K'}</span>
-              </button>
-
               <button
                 type="button"
                 disabled={isProcessing}
@@ -292,11 +223,6 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                       <span className="absolute top-2 left-2 px-2 py-0.5 rounded-md bg-black/75 border border-white/15 text-[10px] font-mono font-bold text-white">
                         #{idx + 1}
                       </span>
-                      {image.source === 'webgl2-4k' && (
-                        <span className="absolute top-2 right-2 px-2 py-0.5 rounded-md bg-emerald-600/90 border border-emerald-400/40 text-[10px] font-mono font-bold text-white">
-                          4K PNG
-                        </span>
-                      )}
                       <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
                         <span className="px-2.5 py-1 rounded-lg bg-slate-900/90 border border-white/20 text-xs font-bold text-white flex items-center gap-1">
                           <ZoomIn className="w-3.5 h-3.5" />
@@ -348,17 +274,6 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
             <div className="flex items-center justify-between pt-2 border-t border-white/10 gap-3 flex-wrap">
               {images.length < MAX_EVIDENCE_IMAGES ? (
                 <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    disabled={isProcessing}
-                    onClick={() => upscaleInputRef.current?.click()}
-                    className="px-3.5 py-2 rounded-xl bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60 shadow-sm"
-                    title="Upscale image locally in browser to 4K (WebGL2 Catmull-Rom + CAS) and save as PNG"
-                  >
-                    {processingMode === 'upscale' && <RefreshCw className="w-3.5 h-3.5 animate-spin" />}
-                    <span>{processingMode === 'upscale' ? 'Upscaling to 4K...' : '✨ Upscale to 4K'}</span>
-                  </button>
-
                   <button
                     type="button"
                     disabled={isProcessing}

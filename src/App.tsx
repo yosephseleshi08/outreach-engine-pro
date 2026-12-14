@@ -246,6 +246,7 @@ export default function App() {
       if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, all)) {
         return false;
       }
+      if (l.channel === 'instagram' && (l.initialSentDate || l.dmSent)) return false;
       if (l.isArchived) return false;
       if (isLeadDismissedToday(l)) return false;
 

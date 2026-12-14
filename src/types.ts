@@ -353,6 +353,7 @@ export interface InboxLead {
   city?: string;
   location?: string;
   prompt: string;
+  verifiedPricePair?: string;
   uploadedAt: string;
   rawDetails?: Record<string, any>;
 }
@@ -423,6 +424,8 @@ export interface ChannelLead {
   lastContactDate?: string;
   city?: string; // e.g. location for Day 14 social proof template
   prompt?: string; // Lead Engine / AI Prompt
+  system_version?: 'legacy' | 'new'; // 'legacy' = Day 8 evidence, 'new' = Day 0 evidence (Email) / 1-touch (IG)
+  verifiedPricePair?: string; // Verified price pair for Day 0 evidence-first email leads
 
   // Sub-page B: DM Pitch & 4-Step Cadence
   customPitch?: string;

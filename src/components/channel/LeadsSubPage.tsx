@@ -74,6 +74,7 @@ import {
   isDateToday,
   getNextAvailableScheduleDate,
   getCadenceMessageTemplates,
+  resolveLeadSystemVersion,
 } from '../../utils/cadenceEngine';
 import {
   findNormalizedDuplicateMatches,
@@ -216,13 +217,14 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   const d14 = (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim();
   const evidenceCount = getLeadEvidenceCount(lead);
 
+  const isIgLead = channel === 'instagram' || lead.channel === 'instagram';
   const hasAll4Sequences =
     initial.length > 0 &&
     d4.length > 0 &&
     d8.length > 0 &&
     d14.length > 0;
 
-  const isGreen = hasAll4Sequences;
+  const isGreen = isIgLead ? initial.length > 0 : hasAll4Sequences;
 
   const dragStyle =
     transform || transition
@@ -424,6 +426,30 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
               ✉️ Email Default
             </span>
           )}
+          {channel !== 'instagram' && (() => {
+            const leadSys = resolveLeadSystemVersion(lead);
+            return (
+              <span
+                className={`inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold font-mono border uppercase ${
+                  leadSys === 'new'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : 'bg-slate-800/80 text-slate-400 border-white/10'
+                }`}
+                title={
+                  leadSys === 'new'
+                    ? 'New System (D0 >= 12/15/2026): Screenshot & verified price pair on Day 0'
+                    : 'Legacy System (D0 < 12/15/2026): Screenshot on Day 8'
+                }
+              >
+                {leadSys === 'new' ? 'NEW · D0' : 'LEGACY · D8'}
+              </span>
+            );
+          })()}
+          {lead.verifiedPricePair && channel !== 'instagram' && (
+            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
+              💰 {lead.verifiedPricePair}
+            </span>
+          )}
           {(() => {
             const norm = normalizeLegacyLeadStatus(lead.leadStatus, lead);
             if (norm === 'uncontacted') return null;
@@ -483,7 +509,11 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
                 : 'bg-indigo-500/15 hover:bg-indigo-500/25 text-indigo-300 hover:text-white border border-indigo-500/30 shadow-indigo-500/10'
             }`}
             title={
-              isGreen
+              isIgLead
+                ? isGreen
+                  ? 'Day 0 DM written & ready (single-touch)! Click to review or adjust.'
+                  : 'Day 0 DM empty. Write the single-touch Day 0 DM to turn button green.'
+                : isGreen
                 ? 'All 4 sequences written & configured! Click to review or adjust.'
                 : 'Sequence incomplete. Write all 4 messages (Initial, Day 4, Day 8, Day 14) to turn button green.'
             }
@@ -493,7 +523,7 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
             ) : (
               <Sparkles className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
             )}
-            <span>Edit Sequence</span>
+            <span>{isIgLead ? 'Day 0 DM' : 'Edit Sequence'}</span>
             {isGreen && (
               <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             )}
@@ -537,7 +567,11 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => onExportLeadMd(lead)}
             className="p-2 rounded-lg text-slate-400 hover:text-emerald-300 hover:bg-emerald-500/10 transition-colors cursor-pointer"
-            title={`Export ${lead.id} (${lead.name}) Prompt & Day 0/4/8/14 Sequence as .md`}
+            title={
+              isIgLead
+                ? `Export ${lead.id} (${lead.name}) Prompt & Day 0 DM as .md`
+                : `Export ${lead.id} (${lead.name}) Prompt & Day 0/4/8/14 Sequence as .md`
+            }
             aria-label={`Export ${lead.name} as Markdown`}
           >
             <FileDown className="w-4 h-4" />
@@ -594,6 +628,7 @@ export function LeadsSubPage({
   const [manualFbLink, setManualFbLink] = useState('');
   const [manualEmail, setManualEmail] = useState('');
   const [manualCity, setManualCity] = useState('');
+  const [manualPricePair, setManualPricePair] = useState('');
   const [manualPrompt, setManualPrompt] = useState('');
   const [manualAutoSchedule, setManualAutoSchedule] = useState(true);
   const [manualError, setManualError] = useState<{
@@ -668,6 +703,7 @@ export function LeadsSubPage({
   // Edit Sequence Modal State (Requirement 4)
   const [editingLead, setEditingLead] = useState<ChannelLead | null>(null);
   const [evidenceModalLead, setEvidenceModalLead] = useState<ChannelLead | null>(null);
+  const [sequencePricePair, setSequencePricePair] = useState('');
   const [initialDmText, setInitialDmText] = useState('');
   const [day4Text, setDay4Text] = useState('');
   const [day8Text, setDay8Text] = useState('');
@@ -1072,6 +1108,7 @@ export function LeadsSubPage({
   // Open Edit Sequence Modal (starts empty unless operator has written text)
   const handleOpenEditSequence = useCallback((lead: ChannelLead) => {
     setEditingLead(lead);
+    setSequencePricePair(lead.verifiedPricePair || '');
     setInitialDmText(lead.initialDM || lead.customPitch || '');
     setDay4Text(lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '');
     setDay8Text(lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '');
@@ -1128,23 +1165,25 @@ export function LeadsSubPage({
   const handleSaveSequence = () => {
     if (!editingLead) return;
 
+    const isIgLead = channel === 'instagram' || editingLead.channel === 'instagram';
     const trimmedInitial = initialDmText.trim();
-    const trimmedDay4 = day4Text.trim();
-    const trimmedDay8 = day8Text.trim();
-    const trimmedDay14 = day14Text.trim();
+    const trimmedDay4 = isIgLead ? '' : day4Text.trim();
+    const trimmedDay8 = isIgLead ? '' : day8Text.trim();
+    const trimmedDay14 = isIgLead ? '' : day14Text.trim();
+    const trimmedPricePair = !isIgLead ? sequencePricePair.trim() : '';
 
-    // STRICT: Green finish button turns on ONLY if all 4 sequence steps have content!
+    // Instagram: single Day 0 DM only; Combined/Email: all 4 sequence steps must have content
     const isAll4Written =
       trimmedInitial.length > 0 &&
       trimmedDay4.length > 0 &&
       trimmedDay8.length > 0 &&
       trimmedDay14.length > 0;
 
-    const isComplete = isAll4Written;
-    const hasAnyStep = Boolean(
-      trimmedInitial || trimmedDay4 || trimmedDay8 || trimmedDay14
-    );
-    const savedAtIso = hasAnyStep ? new Date().toISOString() : undefined;
+    const isComplete = isIgLead ? trimmedInitial.length > 0 : isAll4Written;
+    const hasAnyStep = isIgLead
+      ? Boolean(trimmedInitial)
+      : Boolean(trimmedInitial || trimmedDay4 || trimmedDay8 || trimmedDay14);
+    const savedAtIso = hasAnyStep ? new Date().toISOString() : editingLead.pitchSavedAt;
 
     const updated = leads.map((l) => {
       if (l.id === editingLead.id) {
@@ -1153,14 +1192,15 @@ export function LeadsSubPage({
           initialDM: trimmedInitial,
           customPitch: trimmedInitial,
           stagedDmMiniPitch: trimmedInitial,
-          followupDM_Day4: trimmedDay4,
-          followupDM_Day7: trimmedDay4,
-          followup3DM: trimmedDay4,
-          followupDM_Day8: trimmedDay8,
-          followupDM_Day14: trimmedDay8,
-          followup7DM: trimmedDay8,
-          breakupDM_Day14: trimmedDay14,
-          breakupDM_Day30: trimmedDay14,
+          followupDM_Day4: isIgLead ? l.followupDM_Day4 : trimmedDay4,
+          followupDM_Day7: isIgLead ? l.followupDM_Day7 : trimmedDay4,
+          followup3DM: isIgLead ? l.followup3DM : trimmedDay4,
+          followupDM_Day8: isIgLead ? l.followupDM_Day8 : trimmedDay8,
+          followupDM_Day14: isIgLead ? l.followupDM_Day14 : trimmedDay8,
+          followup7DM: isIgLead ? l.followup7DM : trimmedDay8,
+          breakupDM_Day14: isIgLead ? l.breakupDM_Day14 : trimmedDay14,
+          breakupDM_Day30: isIgLead ? l.breakupDM_Day30 : trimmedDay14,
+          verifiedPricePair: !isIgLead ? (trimmedPricePair || undefined) : l.verifiedPricePair,
           pitchSavedAt: savedAtIso,
           isSequenceConfigured: isComplete,
         };
@@ -1388,6 +1428,7 @@ export function LeadsSubPage({
       const assignedScheduleDate = getNextAvailableScheduleDate(currentList, channel);
       const isEmailOnly = channel !== 'instagram' && !detectedFb;
 
+      const nowIso = new Date().toISOString();
       const newLead: ChannelLead = {
         id: nextIdData.id,
         numericId: nextIdData.numericId,
@@ -1397,11 +1438,15 @@ export function LeadsSubPage({
         facebook: detectedFb,
         email: detectedEmail,
         channel,
+        system_version: resolveLeadSystemVersion({
+          scheduledDate: assignedScheduleDate,
+          createdAt: nowIso,
+        }),
         voiceType: getStrictVoiceTypeForId(nextIdData.numericId, channel),
         isVoiceTypeOverridden: false,
         scheduledDate: assignedScheduleDate,
         sortOrder: currentList.length,
-        createdAt: new Date().toISOString(),
+        createdAt: nowIso,
         warmupStatus: isEmailOnly ? 'warmed' : 'locked',
         isWarmedUp: isEmailOnly,
       };
@@ -1460,6 +1505,7 @@ export function LeadsSubPage({
     setManualFbLink('');
     setManualEmail('');
     setManualCity('');
+    setManualPricePair('');
     setManualPrompt('');
     setManualAutoSchedule(true);
     setManualError(null);
@@ -1637,6 +1683,11 @@ export function LeadsSubPage({
       hasInvalidEmail: false,
       city: trimmedCity || undefined,
       channel,
+      system_version: resolveLeadSystemVersion({
+        scheduledDate: assignedScheduleDate,
+        createdAt: nowIso,
+      }),
+      verifiedPricePair: channel !== 'instagram' ? (manualPricePair.trim() || undefined) : undefined,
       voiceType: getStrictVoiceTypeForId(nextIdData.numericId, channel),
       isVoiceTypeOverridden: false,
       scheduledDate: assignedScheduleDate,
@@ -1803,7 +1854,10 @@ export function LeadsSubPage({
           <div className="flex items-center gap-2.5">
             <ShieldCheck className="w-4 h-4 text-indigo-400 shrink-0" />
             <span className="text-slate-300 font-medium">
-              <strong className="text-indigo-200">Closed-System CRM:</strong> Leads ordered chronologically by ID (1, 2, 3...). Profile links are hidden to enforce Warm-Up discipline. Write and configure your 4-step sequence below.
+              <strong className="text-indigo-200">Closed-System CRM:</strong> Leads ordered chronologically by ID (1, 2, 3...). Profile links are hidden to enforce Warm-Up discipline.{' '}
+              {channel === 'instagram'
+                ? 'Write your single-touch Day 0 Initial DM below (no follow-ups on Instagram).'
+                : 'Write and configure your 4-step sequence below.'}
             </span>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -1990,7 +2044,11 @@ export function LeadsSubPage({
                 }
               }}
               disabled={leads.length === 0}
-              title="Choose 1, multiple, or all leads and export their Prompt & Day 0, 4, 8, 14 sequence (.md)"
+              title={
+                channel === 'instagram'
+                  ? 'Choose 1, multiple, or all leads and export their Prompt & Day 0 DM (.md)'
+                  : 'Choose 1, multiple, or all leads and export their Prompt & Day 0, 4, 8, 14 sequence (.md)'
+              }
               className="px-3.5 py-2 rounded-xl border border-emerald-500/25 bg-emerald-500/10 hover:bg-emerald-500/20 disabled:opacity-40 text-emerald-200 hover:text-white text-xs font-medium flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-3.5 h-3.5 text-emerald-400" />
@@ -2280,8 +2338,15 @@ export function LeadsSubPage({
         </div>
       )}
 
-      {/* Requirement 4: Edit Sequence Modal */}
-      {editingLead && (
+      {/* Requirement 4: Edit Sequence / Day 0 DM Modal */}
+      {editingLead && (() => {
+        const isIgEditing = channel === 'instagram' || editingLead.channel === 'instagram';
+        const filled = isIgEditing
+          ? (initialDmText.trim() ? 1 : 0)
+          : [initialDmText.trim(), day4Text.trim(), day8Text.trim(), day14Text.trim()].filter(Boolean).length;
+        const isReady = isIgEditing ? filled === 1 : filled === 4;
+
+        return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in">
           <div className="w-full max-w-3xl rounded-3xl bg-slate-900 border border-white/10 p-6 sm:p-7 shadow-2xl space-y-5 text-slate-100 max-h-[92vh] overflow-y-auto">
             {/* Header */}
@@ -2294,12 +2359,28 @@ export function LeadsSubPage({
                   <span className="text-xs text-slate-400 font-mono">
                     {getChannelLabel(editingLead.channel)} Workspace
                   </span>
+                  {!isIgEditing && (() => {
+                    const editingSys = resolveLeadSystemVersion(editingLead);
+                    return (
+                      <span
+                        className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded border uppercase ${
+                          editingSys === 'new'
+                            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                            : 'bg-slate-800 text-slate-400 border-white/10'
+                        }`}
+                      >
+                        {editingSys === 'new' ? 'NEW · D0 Evidence' : 'LEGACY · D8 Evidence'}
+                      </span>
+                    );
+                  })()}
                 </div>
                 <h3 className="text-xl font-black text-white font-['Outfit'] mt-1">
-                  Cadence Writer: {editingLead.name}
+                  {isIgEditing ? `Day 0 DM Writer: ${editingLead.name}` : `Cadence Writer: ${editingLead.name}`}
                 </h3>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Write and customize the 4 cadence messages for this lead. When the scheduled dispatch day arrives, the CRM will automatically serve the saved message.
+                  {isIgEditing
+                    ? 'Instagram uses a single Day 0 Initial DM only (no D4/D8/D14 follow-ups).'
+                    : 'Write and customize the 4 cadence messages for this lead. When the scheduled dispatch day arrives, the CRM will automatically serve the saved message.'}
                 </p>
               </div>
               <button
@@ -2311,45 +2392,59 @@ export function LeadsSubPage({
               </button>
             </div>
 
-            {/* The 4 Sequence Messages */}
+            {/* Sequence Messages */}
             <div className="space-y-4">
               <div className="flex items-center justify-between flex-wrap gap-2">
                 <h4 className="text-sm font-bold text-white font-['Outfit'] flex items-center gap-2">
                   <MessageSquare className="w-4 h-4 text-indigo-400" />
-                  <span>4-Step Multi-Channel Sequence</span>
+                  <span>{isIgEditing ? 'Single-Touch Instagram DM (Day 0 Only)' : '4-Step Multi-Channel Sequence'}</span>
                 </h4>
-                {(() => {
-                  const filled = [initialDmText.trim(), day4Text.trim(), day8Text.trim(), day14Text.trim()].filter(Boolean).length;
-                  const isReady = filled === 4;
-
-                  return (
-                    <span className={`text-[10px] font-mono px-2.5 py-1 rounded-lg font-bold border flex items-center gap-1.5 ${
-                      isReady
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                        : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                    }`}>
-                      {isReady ? (
-                        <>
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                          <span>All 4 Sequences Ready (Button will be Green)</span>
-                        </>
-                      ) : (
-                        <>
-                          <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
-                          <span>{filled} / 4 Written (Fill all 4 to turn Green)</span>
-                        </>
-                      )}
-                    </span>
-                  );
-                })()}
+                <span className={`text-[10px] font-mono px-2.5 py-1 rounded-lg font-bold border flex items-center gap-1.5 ${
+                  isReady
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                    : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                }`}>
+                  {isReady ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>{isIgEditing ? 'Day 0 DM Ready (Button will be Green)' : 'All 4 Sequences Ready (Button will be Green)'}</span>
+                    </>
+                  ) : (
+                    <>
+                      <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
+                      <span>{isIgEditing ? '0 / 1 Written (Write Day 0 DM to turn Green)' : `${filled} / 4 Written (Fill all 4 to turn Green)`}</span>
+                    </>
+                  )}
+                </span>
               </div>
+
+              {/* Verified Price Pair (Combined/Email Day 0 Evidence) */}
+              {!isIgEditing && (
+                <div className="space-y-1 p-3 rounded-xl bg-emerald-950/20 border border-emerald-500/25">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-mono font-bold text-emerald-300">
+                      💰 Verified Price Pair (Day 0 Evidence)
+                    </label>
+                    <span className="text-[10px] text-slate-400 font-mono">
+                      {resolveLeadSystemVersion(editingLead) === 'new' ? 'Shown on Day 0' : 'Optional Reference'}
+                    </span>
+                  </div>
+                  <input
+                    type="text"
+                    value={sequencePricePair}
+                    onChange={(e) => setSequencePricePair(e.target.value)}
+                    placeholder="e.g. $18.99 Combo / $14.50 Plate (or leave blank to fill later)"
+                    className="w-full px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              )}
 
               {/* Step 1: Initial DM (Day 0) */}
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-xs font-mono font-semibold text-slate-300 gap-2">
                   <span className="flex items-center gap-1.5 text-indigo-300">
                     <span className="w-2 h-2 rounded-full bg-indigo-400" />
-                    <span>Step 1: Initial DM (Day 0 Pitch Hook)</span>
+                    <span>{isIgEditing ? 'Day 0 Initial DM (Single Touch)' : 'Step 1: Initial DM (Day 0 Pitch Hook)'}</span>
                   </span>
                   <div className="flex items-center gap-2">
                     <span className="text-[10px] text-slate-500 hidden sm:inline">Under 75 words</span>
@@ -2375,7 +2470,7 @@ export function LeadsSubPage({
                 </div>
                 <textarea
                   ref={initialDmRef}
-                  rows={3}
+                  rows={isIgEditing ? 5 : 3}
                   value={initialDmText}
                   onChange={(e) => {
                     setInitialDmText(e.target.value);
@@ -2386,131 +2481,161 @@ export function LeadsSubPage({
                 />
               </div>
 
-              {/* Step 2: Day 4 Follow-Up */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-mono font-semibold text-slate-300 gap-2">
-                  <span className="flex items-center gap-1.5 text-purple-300">
-                    <span className="w-2 h-2 rounded-full bg-purple-400" />
-                    <span>Step 2: Day 4 Follow-Up (Value Check-In)</span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-slate-500 hidden sm:inline">Kitchen Ticket PDF / Quick Win</span>
-                    <button
-                      type="button"
-                      onClick={() => handlePasteSequenceStep('day4')}
-                      className="px-2 py-0.5 rounded-md bg-purple-500/15 hover:bg-purple-500/25 text-[11px] font-medium text-purple-200 hover:text-white border border-purple-500/30 flex items-center gap-1 transition cursor-pointer"
-                      title="Paste clipboard into Step 2"
-                    >
-                      {pastedSequenceStep === 'day4' ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-400" />
-                          <span>Pasted!</span>
-                        </>
-                      ) : (
-                        <>
-                          <ClipboardPaste className="w-3 h-3 text-purple-300" />
-                          <span>Paste</span>
-                        </>
-                      )}
-                    </button>
+              {!isIgEditing && (
+                <>
+                  {/* Step 2: Day 4 Follow-Up */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-mono font-semibold text-slate-300 gap-2">
+                      <span className="flex items-center gap-1.5 text-purple-300">
+                        <span className="w-2 h-2 rounded-full bg-purple-400" />
+                        <span>Step 2: Day 4 Follow-Up (Value Check-In)</span>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-slate-500 hidden sm:inline">Kitchen Ticket PDF / Quick Win</span>
+                        <button
+                          type="button"
+                          onClick={() => handlePasteSequenceStep('day4')}
+                          className="px-2 py-0.5 rounded-md bg-purple-500/15 hover:bg-purple-500/25 text-[11px] font-medium text-purple-200 hover:text-white border border-purple-500/30 flex items-center gap-1 transition cursor-pointer"
+                          title="Paste clipboard into Step 2"
+                        >
+                          {pastedSequenceStep === 'day4' ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span>Pasted!</span>
+                            </>
+                          ) : (
+                            <>
+                              <ClipboardPaste className="w-3 h-3 text-purple-300" />
+                              <span>Paste</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      ref={day4Ref}
+                      rows={3}
+                      value={day4Text}
+                      onChange={(e) => {
+                        setDay4Text(e.target.value);
+                        if (sequencePasteError) setSequencePasteError(null);
+                      }}
+                      placeholder="Write Day 4 Value Check-In (e.g. kitchen ticket speed-up PDF)..."
+                      className="w-full p-3 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-purple-500 leading-relaxed"
+                    />
                   </div>
-                </div>
-                <textarea
-                  ref={day4Ref}
-                  rows={3}
-                  value={day4Text}
-                  onChange={(e) => {
-                    setDay4Text(e.target.value);
-                    if (sequencePasteError) setSequencePasteError(null);
-                  }}
-                  placeholder="Write Day 4 Value Check-In (e.g. kitchen ticket speed-up PDF)..."
-                  className="w-full p-3 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-purple-500 leading-relaxed"
-                />
-              </div>
 
-              {/* Step 3: Day 8 Follow-Up */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-mono font-semibold text-slate-300 gap-2">
-                  <span className="flex items-center gap-1.5 text-amber-300">
-                    <span className="w-2 h-2 rounded-full bg-amber-400" />
-                    <span>Step 3: Day 8 Follow-Up (Social Proof / Case Study)</span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-slate-500 hidden sm:inline">12% Takeout Surge</span>
-                    <button
-                      type="button"
-                      onClick={() => handlePasteSequenceStep('day8')}
-                      className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-medium text-amber-200 hover:text-white border border-amber-500/30 flex items-center gap-1 transition cursor-pointer"
-                      title="Paste clipboard into Step 3"
-                    >
-                      {pastedSequenceStep === 'day8' ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-400" />
-                          <span>Pasted!</span>
-                        </>
-                      ) : (
-                        <>
-                          <ClipboardPaste className="w-3 h-3 text-amber-300" />
-                          <span>Paste</span>
-                        </>
-                      )}
-                    </button>
+                  {/* Step 3: Day 8 Follow-Up */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-mono font-semibold text-slate-300 gap-2">
+                      <span className="flex items-center gap-1.5 text-amber-300">
+                        <span className="w-2 h-2 rounded-full bg-amber-400" />
+                        <span>Step 3: Day 8 Follow-Up (Social Proof / Case Study)</span>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-slate-500 hidden sm:inline">12% Takeout Surge</span>
+                        <button
+                          type="button"
+                          onClick={() => handlePasteSequenceStep('day8')}
+                          className="px-2 py-0.5 rounded-md bg-amber-500/15 hover:bg-amber-500/25 text-[11px] font-medium text-amber-200 hover:text-white border border-amber-500/30 flex items-center gap-1 transition cursor-pointer"
+                          title="Paste clipboard into Step 3"
+                        >
+                          {pastedSequenceStep === 'day8' ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span>Pasted!</span>
+                            </>
+                          ) : (
+                            <>
+                              <ClipboardPaste className="w-3 h-3 text-amber-300" />
+                              <span>Paste</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      ref={day8Ref}
+                      rows={3}
+                      value={day8Text}
+                      onChange={(e) => {
+                        setDay8Text(e.target.value);
+                        if (sequencePasteError) setSequencePasteError(null);
+                      }}
+                      placeholder="Write Day 8 Social Proof reminder (e.g. 12% takeout surge case study)..."
+                      className="w-full p-3 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-amber-500 leading-relaxed"
+                    />
                   </div>
-                </div>
-                <textarea
-                  ref={day8Ref}
-                  rows={3}
-                  value={day8Text}
-                  onChange={(e) => {
-                    setDay8Text(e.target.value);
-                    if (sequencePasteError) setSequencePasteError(null);
-                  }}
-                  placeholder="Write Day 8 Social Proof reminder (e.g. 12% takeout surge case study)..."
-                  className="w-full p-3 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-amber-500 leading-relaxed"
-                />
-              </div>
 
-              {/* Step 4: Day 14 Final Breakup */}
-              <div className="space-y-1">
-                <div className="flex items-center justify-between text-xs font-mono font-semibold text-slate-300 gap-2">
-                  <span className="flex items-center gap-1.5 text-rose-300">
-                    <span className="w-2 h-2 rounded-full bg-rose-400" />
-                    <span>Step 4: Day 14 Breakup (Final Nudge / 60s Loom)</span>
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] text-slate-500 hidden sm:inline">Close File or Loom</span>
-                    <button
-                      type="button"
-                      onClick={() => handlePasteSequenceStep('day14')}
-                      className="px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200 hover:text-white border border-rose-500/30 flex items-center gap-1 transition cursor-pointer"
-                      title="Paste clipboard into Step 4"
-                    >
-                      {pastedSequenceStep === 'day14' ? (
-                        <>
-                          <Check className="w-3 h-3 text-emerald-400" />
-                          <span>Pasted!</span>
-                        </>
-                      ) : (
-                        <>
-                          <ClipboardPaste className="w-3 h-3 text-rose-300" />
-                          <span>Paste</span>
-                        </>
-                      )}
-                    </button>
+                  {/* Step 4: Day 14 Final Breakup */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-xs font-mono font-semibold text-slate-300 gap-2">
+                      <span className="flex items-center gap-1.5 text-rose-300">
+                        <span className="w-2 h-2 rounded-full bg-rose-400" />
+                        <span>Step 4: Day 14 Breakup (Final Nudge / 60s Loom)</span>
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] text-slate-500 hidden sm:inline">Close File or Loom</span>
+                        <button
+                          type="button"
+                          onClick={() => handlePasteSequenceStep('day14')}
+                          className="px-2 py-0.5 rounded-md bg-rose-500/15 hover:bg-rose-500/25 text-[11px] font-medium text-rose-200 hover:text-white border border-rose-500/30 flex items-center gap-1 transition cursor-pointer"
+                          title="Paste clipboard into Step 4"
+                        >
+                          {pastedSequenceStep === 'day14' ? (
+                            <>
+                              <Check className="w-3 h-3 text-emerald-400" />
+                              <span>Pasted!</span>
+                            </>
+                          ) : (
+                            <>
+                              <ClipboardPaste className="w-3 h-3 text-rose-300" />
+                              <span>Paste</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <textarea
+                      ref={day14Ref}
+                      rows={3}
+                      value={day14Text}
+                      onChange={(e) => {
+                        setDay14Text(e.target.value);
+                        if (sequencePasteError) setSequencePasteError(null);
+                      }}
+                      placeholder="Write Day 14 Final Breakup (e.g. archiving video breakdown or 60s Loom audit)..."
+                      className="w-full p-3 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-rose-500 leading-relaxed"
+                    />
                   </div>
+                </>
+              )}
+
+              {isIgEditing && (day4Text.trim() || day8Text.trim() || day14Text.trim()) && (
+                <div className="p-3.5 rounded-xl bg-slate-950/70 border border-white/10 space-y-2.5">
+                  <div className="text-[11px] font-mono font-bold text-slate-300">
+                    Historical D4 / D8 / D14 Pitch Record (Preserved Read-Only)
+                  </div>
+                  {day4Text.trim() && (
+                    <div className="text-xs text-slate-400 whitespace-pre-wrap border-l-2 border-purple-500/40 pl-2.5">
+                      <span className="font-mono text-[10px] text-purple-300 block mb-0.5">Day 4 (Historical):</span>
+                      {day4Text}
+                    </div>
+                  )}
+                  {day8Text.trim() && (
+                    <div className="text-xs text-slate-400 whitespace-pre-wrap border-l-2 border-amber-500/40 pl-2.5">
+                      <span className="font-mono text-[10px] text-amber-300 block mb-0.5">Day 8 (Historical):</span>
+                      {day8Text}
+                    </div>
+                  )}
+                  {day14Text.trim() && (
+                    <div className="text-xs text-slate-400 whitespace-pre-wrap border-l-2 border-rose-500/40 pl-2.5">
+                      <span className="font-mono text-[10px] text-rose-300 block mb-0.5">Day 14 (Historical):</span>
+                      {day14Text}
+                    </div>
+                  )}
                 </div>
-                <textarea
-                  ref={day14Ref}
-                  rows={3}
-                  value={day14Text}
-                  onChange={(e) => {
-                    setDay14Text(e.target.value);
-                    if (sequencePasteError) setSequencePasteError(null);
-                  }}
-                  placeholder="Write Day 14 Final Breakup (e.g. archiving video breakdown or 60s Loom audit)..."
-                  className="w-full p-3 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-rose-500 leading-relaxed"
-                />
-              </div>
+              )}
             </div>
 
             {/* Modal Footer */}
@@ -2519,7 +2644,11 @@ export function LeadsSubPage({
                 <span className="text-xs text-emerald-400 font-bold font-mono flex items-center gap-1.5 animate-in fade-in">
                   <Check className="w-4 h-4 text-emerald-400" />
                   <span>
-                    {initialDmText.trim() && day4Text.trim() && day8Text.trim() && day14Text.trim()
+                    {isIgEditing
+                      ? initialDmText.trim()
+                        ? 'Day 0 DM saved to Instagram lead!'
+                        : 'Draft cleared.'
+                      : isReady
                       ? 'All 4 sequence messages saved to lead!'
                       : 'Sequence draft saved (fill all 4 steps to turn Green).'}
                   </span>
@@ -2531,7 +2660,9 @@ export function LeadsSubPage({
                 </span>
               ) : (
                 <span className="text-[11px] text-slate-500">
-                  Messages auto-serve in Today's Schedule on their respective dispatch days.
+                  {isIgEditing
+                    ? 'Served in Today’s Schedule on Day 0 (lead closes after D0 send).'
+                    : 'Messages auto-serve in Today\'s Schedule on their respective dispatch days.'}
                 </span>
               )}
 
@@ -2549,13 +2680,14 @@ export function LeadsSubPage({
                   className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 via-purple-600 to-indigo-600 hover:from-indigo-500 hover:to-purple-500 text-white text-xs font-bold transition flex items-center gap-1.5 shadow-lg shadow-indigo-600/30 cursor-pointer active:scale-95"
                 >
                   <Save className="w-4 h-4" />
-                  <span>Save Sequence to Lead</span>
+                  <span>{isIgEditing ? 'Save Day 0 DM' : 'Save Sequence to Lead'}</span>
                 </button>
               </div>
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {/* Batch Import Modal */}
       {isBatchModalOpen && (
@@ -2810,6 +2942,22 @@ export function LeadsSubPage({
                 />
               </div>
 
+              {/* Verified Price Pair (Day 0 Evidence for New Combined/Email Leads) */}
+              {channel !== 'instagram' && (
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-emerald-300 font-mono uppercase tracking-wider">
+                    Verified Price Pair (Optional · Day 0 Evidence)
+                  </label>
+                  <input
+                    type="text"
+                    value={manualPricePair}
+                    onChange={(e) => setManualPricePair(e.target.value)}
+                    placeholder="e.g. $18.99 Combo / $14.50 Plate (or add later on Day 0)"
+                    className="w-full px-3.5 py-2.5 bg-slate-950 border border-emerald-500/25 rounded-xl text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+              )}
+
               {/* Optional Lead Analysis / Prompt */}
               <div className="space-y-1.5">
                 <label className="block text-xs font-bold text-slate-400 font-mono uppercase tracking-wider">
@@ -2900,7 +3048,9 @@ export function LeadsSubPage({
             </div>
 
             <p className="text-xs text-slate-300 leading-relaxed">
-              This selection includes already-pitched lead(s). Choose whether their D4/D8/D14 follow-ups should continue running or be cancelled:
+              {channel === 'instagram'
+                ? 'This selection includes already-pitched lead(s). Choose whether to preserve or cancel their Day 0 record:'
+                : 'This selection includes already-pitched lead(s). Choose whether their D4/D8/D14 follow-ups should continue running or be cancelled:'}
             </p>
 
             <div className="space-y-1.5">

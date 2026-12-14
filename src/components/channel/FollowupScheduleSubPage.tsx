@@ -58,6 +58,7 @@ import {
   isDay4FollowupDue,
   isDay8FollowupDue,
   isDay14FollowupDue,
+  resolveLeadSystemVersion,
   getLeadBaseContactDate,
   isLeadWarmed,
   isLeadWarmedBeforeToday,
@@ -436,41 +437,51 @@ export function FollowupScheduleSubPage({
     [leads]
   );
 
-  const subTabs: { id: FollowupCadenceTab; label: string; count: number; icon: React.ReactNode }[] = useMemo(
-    () => [
+  const subTabs: { id: FollowupCadenceTab; label: string; count: number; icon: React.ReactNode }[] = useMemo(() => {
+    const tabs: { id: FollowupCadenceTab; label: string; count: number; icon: React.ReactNode }[] = [
       {
         id: 'due_today',
         label: 'Due Today',
         count: dueTodayLeads.length,
         icon: <CalendarDays className="w-3.5 h-3.5" />,
       },
-      {
-        id: 'day4',
-        label: 'Day 4 (Value Check-In)',
-        count: day4ActionableLeads.length,
-        icon: <FileText className="w-3.5 h-3.5" />,
-      },
-      {
-        id: 'day8',
-        label: 'Day 8 (Takeout Surge)',
-        count: day8ActionableLeads.length,
-        icon: <TrendingUp className="w-3.5 h-3.5" />,
-      },
-      {
-        id: 'day14',
-        label: 'Day 14 (Breakup Loom)',
-        count: day14ActionableLeads.length,
-        icon: <Flame className="w-3.5 h-3.5" />,
-      },
-      {
-        id: 'completed',
-        label: 'Completed / Archived',
-        count: completedLeads.length,
-        icon: <Archive className="w-3.5 h-3.5" />,
-      },
-    ],
-    [dueTodayLeads.length, day4ActionableLeads.length, day8ActionableLeads.length, day14ActionableLeads.length, completedLeads.length]
-  );
+    ];
+    if (channel !== 'instagram') {
+      tabs.push(
+        {
+          id: 'day4',
+          label: 'Day 4 (Value Check-In)',
+          count: day4ActionableLeads.length,
+          icon: <FileText className="w-3.5 h-3.5" />,
+        },
+        {
+          id: 'day8',
+          label: 'Day 8 (Takeout Surge)',
+          count: day8ActionableLeads.length,
+          icon: <TrendingUp className="w-3.5 h-3.5" />,
+        },
+        {
+          id: 'day14',
+          label: 'Day 14 (Breakup Loom)',
+          count: day14ActionableLeads.length,
+          icon: <Flame className="w-3.5 h-3.5" />,
+        }
+      );
+    }
+    tabs.push({
+      id: 'completed',
+      label: 'Completed / Archived',
+      count: completedLeads.length,
+      icon: <Archive className="w-3.5 h-3.5" />,
+    });
+    return tabs;
+  }, [channel, dueTodayLeads.length, day4ActionableLeads.length, day8ActionableLeads.length, day14ActionableLeads.length, completedLeads.length]);
+
+  useEffect(() => {
+    if (channel === 'instagram' && (activeCadenceTab === 'day4' || activeCadenceTab === 'day8' || activeCadenceTab === 'day14')) {
+      setActiveCadenceTab('due_today');
+    }
+  }, [channel, activeCadenceTab]);
 
   return (
     <div className="space-y-6">
@@ -478,10 +489,14 @@ export function FollowupScheduleSubPage({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-base font-bold text-white font-['Outfit']">
-            {getChannelLabel(channel)} Closed-System Follow-Up Timeline
+            {channel === 'instagram'
+              ? `${getChannelLabel(channel)} Day 0 DM Queue (Single-Touch)`
+              : `${getChannelLabel(channel)} Closed-System Follow-Up Timeline`}
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            4/8/14 Cadence: Day 4 (Kitchen Ticket PDF) → Day 8 (Takeout Surge) → Day 14 (Breakup Loom).
+            {channel === 'instagram'
+              ? 'Single-Touch Day 0 Initial DM Queue (No D4/D8/D14 follow-ups). Once sent, leads close automatically.'
+              : '4/8/14 Cadence: Day 4 (Kitchen Ticket PDF) → Day 8 (Takeout Surge) → Day 14 (Breakup Loom).'}
           </p>
         </div>
 
@@ -727,6 +742,24 @@ export function FollowupScheduleSubPage({
                     <p className="text-xs text-slate-300 italic select-all font-sans leading-relaxed">
                       "{copyText}"
                     </p>
+                    {stageNumber === 0 && resolveLeadSystemVersion(lead) === 'new' && channel !== 'instagram' && (
+                      <div className="mt-2 pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono font-bold">
+                            NEW · D0 Evidence
+                          </span>
+                          <span className="font-mono text-slate-300">
+                            Price Pair:{' '}
+                            <strong className={lead.verifiedPricePair ? 'text-emerald-300' : 'text-slate-500'}>
+                              {lead.verifiedPricePair || 'Not set'}
+                            </strong>
+                          </span>
+                        </div>
+                        <span className="font-mono text-slate-400">
+                          Screenshots: {getLeadEvidenceCount(lead)}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Dispatch Lock Notice for Today's Un-Warmed Leads */}
@@ -790,7 +823,7 @@ export function FollowupScheduleSubPage({
 
                     <div className="flex items-center gap-2 flex-wrap">
                       {renderNoteButton(lead)}
-                      {stageNumber === 8 && (
+                      {(stageNumber === 8 || (stageNumber === 0 && resolveLeadSystemVersion(lead) === 'new' && channel !== 'instagram')) && (
                         <button
                           type="button"
                           onClick={() => setEvidenceModalLead(lead)}

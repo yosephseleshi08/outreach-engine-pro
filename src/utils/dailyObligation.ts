@@ -261,7 +261,7 @@ function resolveEffectiveInitialDate(lead: ChannelLead): string | null {
 function countFollowupsDueForDate(leads: ChannelLead[], dateStr: string): number {
   let count = 0;
   for (const lead of leads) {
-    if (!lead || lead.cadenceStatus === 'cancelled' || lead.cadenceStatus === 'completed') {
+    if (!lead || lead.channel === 'instagram' || lead.cadenceStatus === 'cancelled' || lead.cadenceStatus === 'completed') {
       continue;
     }
     if (
@@ -968,6 +968,9 @@ export function evaluateDateObligationGrade(
  * Accounts for skipped days using elapsed days since initial outreach.
  */
 export function getLeadWaveRank(lead: ChannelLead, todayStr = getLocalTodayDateString()): number {
+  if (lead.channel === 'instagram') {
+    return 4; // Instagram is strictly D0 single-touch
+  }
   const effectiveInitial = resolveEffectiveInitialDate(lead);
   let fuCount =
     typeof lead.followupCount === 'number' && !Number.isNaN(lead.followupCount)

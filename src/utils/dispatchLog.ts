@@ -7,6 +7,7 @@ import {
 } from '../types';
 
 export const DISPATCH_LOG_STORAGE_KEY = 'ridge_dispatch_log';
+export const SYSTEM_VERSION_CUTOFF_DATE = '2026-12-15';
 
 /**
  * Exact case-insensitive lead name normalizer (no fuzzy regex stripping).
@@ -70,6 +71,48 @@ export function getLocalTodayDateString(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+/**
+ * Resolves the canonical Day 0 date (YYYY-MM-DD) for a lead without fabricating one.
+ */
+export function getLeadDay0Date(lead?: Partial<ChannelLead> | null): string | null {
+  if (!lead) return null;
+  const legacyContactDate = (lead as Partial<ChannelLead> & { dateFirstContact?: string }).dateFirstContact;
+  return (
+    toLocalDateString(lead.initialSentDate) ||
+    toLocalDateString(lead.dispatchDate) ||
+    toLocalDateString(lead.dmSentAt) ||
+    toLocalDateString(lead.dispatchedAt) ||
+    toLocalDateString(lead.scheduledDate) ||
+    toLocalDateString(lead.lastContactDate) ||
+    toLocalDateString(legacyContactDate) ||
+    null
+  );
+}
+
+/**
+ * System Version Cutoff Rule (12/15/2026):
+ * - A lead is 'new' if its D0 date is on or after 2026-12-15 (regardless of when assigned).
+ * - A lead is 'legacy' if its D0 date is before 2026-12-15.
+ */
+export function resolveLeadSystemVersion(lead?: Partial<ChannelLead> | null): 'new' | 'legacy' {
+  const d0 = getLeadDay0Date(lead);
+  if (d0) {
+    return d0 >= SYSTEM_VERSION_CUTOFF_DATE ? 'new' : 'legacy';
+  }
+  const replyDate = toLocalDateString(lead?.reply_date) || toLocalDateString(lead?.repliedAt);
+  if (replyDate) {
+    return replyDate >= SYSTEM_VERSION_CUTOFF_DATE ? 'new' : 'legacy';
+  }
+  if (lead?.system_version === 'new' || lead?.system_version === 'legacy') {
+    return lead.system_version;
+  }
+  const created = toLocalDateString(lead?.createdAt);
+  if (created) {
+    return created >= SYSTEM_VERSION_CUTOFF_DATE ? 'new' : 'legacy';
+  }
+  return 'legacy';
 }
 
 let cachedDispatchEntries: DispatchLogEntry[] | null = null;

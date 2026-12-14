@@ -28,6 +28,7 @@ import {
   toCleanDateStr,
   isLeadWarmedBeforeToday,
   calculateCadenceFollowupDates,
+  resolveLeadSystemVersion,
 } from '../../utils/cadenceEngine';
 import { formatDisplayDate } from '../../utils/historyStorage';
 import {
@@ -118,13 +119,17 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
           l.followup1SentDate || l.followup2SentDate || l.followup3SentDate || l.repliedAt
         );
         if (hasRecordedFollowups) {
-          return {
+          const nextLead: ChannelLead = {
             ...l,
             scheduledDate: undefined,
             dismissedDate: undefined,
           };
+          return {
+            ...nextLead,
+            system_version: resolveLeadSystemVersion(nextLead),
+          };
         }
-        return {
+        const nextLead: ChannelLead = {
           ...l,
           scheduledDate: undefined,
           initialSentDate: undefined,
@@ -142,14 +147,48 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
           isWarmedUp: emailOnly ? true : false,
           dismissedDate: undefined,
         };
+        return {
+          ...nextLead,
+          system_version: resolveLeadSystemVersion(nextLead),
+        };
       }
 
-      // 2. Recalculate Day 4, Day 8, and Day 14 working-day dates from the new Day 0 start date
-      const recalculated = calculateCadenceFollowupDates(normalized);
+      const isIg = channel === 'instagram' || l.channel === 'instagram';
 
-      // Past Day 0 -> Save as initialSentDate with recalculated D4 / D8 / D14 dates
+      // 2. Recalculate Day 4, Day 8, and Day 14 working-day dates from the new Day 0 start date (Email/Combined only)
+      const recalculated = isIg
+        ? { followup1Date: undefined, followup2Date: undefined, followup3Date: undefined }
+        : calculateCadenceFollowupDates(normalized);
+
+      // Past Day 0 -> IG finishes in closed_no_reply; Email/Combined queues follow-ups
       if (normalized < todayStr) {
-        return {
+        if (isIg) {
+          const nextLead: ChannelLead = {
+            ...l,
+            initialSentDate: normalized,
+            dispatchDate: normalized,
+            dmSent: true,
+            status: 'dispatched' as const,
+            leadStatus: 'closed_no_reply' as const,
+            cadenceStatus: 'completed' as const,
+            isCompleted: true,
+            followupCount:
+              typeof l.followupCount === 'number' && l.followupCount > 0 ? l.followupCount : 0,
+            followup1Date: l.followup1SentDate ? l.followup1Date : undefined,
+            followup2Date: l.followup2SentDate ? l.followup2Date : undefined,
+            followup3Date: l.followup3SentDate ? l.followup3Date : undefined,
+            warmupStatus: 'warmed' as const,
+            isWarmedUp: true,
+            warmedUpAt: l.warmedUpAt || normalized,
+            scheduledDate: undefined,
+            dismissedDate: undefined,
+          };
+          return {
+            ...nextLead,
+            system_version: resolveLeadSystemVersion(nextLead),
+          };
+        }
+        const nextLead: ChannelLead = {
           ...l,
           initialSentDate: normalized,
           dispatchDate: normalized,
@@ -171,9 +210,13 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
           scheduledDate: undefined,
           dismissedDate: undefined,
         };
+        return {
+          ...nextLead,
+          system_version: resolveLeadSystemVersion(nextLead),
+        };
       }
 
-      // 3. Today or future Day 0 -> Update scheduledDate and recalculate D4 / D8 / D14 working-day dates
+      // 3. Today or future Day 0 -> Update scheduledDate and recalculate D4 / D8 / D14 working-day dates (Email/Combined only)
       const existingInitial = normalizeToLocalDateStr(l.initialSentDate);
       const hasRecordedFollowups = Boolean(
         l.followup1SentDate || l.followup2SentDate || l.followup3SentDate || l.repliedAt
@@ -183,7 +226,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
       );
 
       if (hasRecordedFollowups || isAlreadySentToday) {
-        return {
+        const nextLead: ChannelLead = {
           ...l,
           scheduledDate: isAlreadySentToday ? undefined : normalized,
           followup1Date: recalculated.followup1Date,
@@ -193,9 +236,13 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
           isWarmedUp: true,
           dismissedDate: undefined,
         };
+        return {
+          ...nextLead,
+          system_version: resolveLeadSystemVersion(nextLead),
+        };
       }
 
-      return {
+      const nextLead: ChannelLead = {
         ...l,
         scheduledDate: normalized,
         initialSentDate: undefined,
@@ -214,6 +261,10 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
           : (l.warmupStatus || (l.isWarmedUp ? 'warmed' : 'locked')),
         isWarmedUp: emailOnly ? true : l.isWarmedUp,
         dismissedDate: undefined,
+      };
+      return {
+        ...nextLead,
+        system_version: resolveLeadSystemVersion(nextLead),
       };
     });
     onUpdateLeads(updated);
@@ -399,9 +450,13 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
     onUpdateLeads(bulkPreview.updatedLeads);
     setShowBulkModal(false);
     setScheduledBannerMsg(
-      `📅 Imported exact Day 0, Day 4, Day 8, and Day 14 dates for ${bulkPreview.matchedCount} lead${
-        bulkPreview.matchedCount === 1 ? '' : 's'
-      } directly from spreadsheet (no recalculation).`
+      channel === 'instagram'
+        ? `📅 Imported exact Day 0 dates for ${bulkPreview.matchedCount} Instagram lead${
+            bulkPreview.matchedCount === 1 ? '' : 's'
+          } (single D0 touch only).`
+        : `📅 Imported exact Day 0, Day 4, Day 8, and Day 14 dates for ${bulkPreview.matchedCount} lead${
+            bulkPreview.matchedCount === 1 ? '' : 's'
+          } directly from spreadsheet (no recalculation).`
     );
     setTimeout(() => setScheduledBannerMsg(null), 5000);
   };
@@ -541,15 +596,16 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
                   const resolved = resolvedStepMap.get(lead.id) ?? resolveLeadCadenceStep(lead, todayStr);
                   const daysSinceSent = normInitial ? Math.max(0, getDayDifference(todayStr, normInitial)) : 0;
 
+                  const isIg = channel === 'instagram' || lead.channel === 'instagram';
                   const fuCount = lead.followupCount ?? 0;
-                  const f1 = normalizeToLocalDateStr(lead.followup1Date);
-                  const f2 = normalizeToLocalDateStr(lead.followup2Date);
-                  const f3 = normalizeToLocalDateStr(lead.followup3Date);
+                  const f1 = isIg ? null : normalizeToLocalDateStr(lead.followup1Date);
+                  const f2 = isIg ? null : normalizeToLocalDateStr(lead.followup2Date);
+                  const f3 = isIg ? null : normalizeToLocalDateStr(lead.followup3Date);
 
                   let nextTargetStage: 4 | 8 | 14 | null = null;
                   let daysUntilNext: number | null = null;
 
-                  if (isPastInitial && !resolved.isFollowupDue && fuCount < 3) {
+                  if (!isIg && isPastInitial && !resolved.isFollowupDue && fuCount < 3) {
                     if (fuCount === 0 && (f1 ? f1 > todayStr : daysSinceSent < 4)) {
                       nextTargetStage = 4;
                       daysUntilNext = f1 ? getDayDifference(f1, todayStr) : 4 - daysSinceSent;
@@ -625,7 +681,9 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
                                       : 'bg-slate-800/80 text-slate-300 border-white/10'
                                   }`}
                                 >
-                                  {resolved.isFollowupDue
+                                  {isIg
+                                    ? 'Initial DM Sent (Completed · Single Touch)'
+                                    : resolved.isFollowupDue
                                     ? `Day ${resolved.stageNumber} Due Today`
                                     : nextTargetStage && daysUntilNext !== null
                                     ? `Day ${daysSinceSent} · Next: Day ${nextTargetStage} (${daysUntilNext}d)`
@@ -634,7 +692,7 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
                               )}
                             </div>
 
-                            {(f1 || f2 || f3) && (
+                            {!isIg && (f1 || f2 || f3) && (
                               <div className="flex items-center gap-1.5 flex-wrap text-[10px] font-mono">
                                 {f1 && (
                                   <span
@@ -731,10 +789,18 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
                   Bulk Schedule Uploader (Excel / CSV)
                 </h3>
                 <p className="text-xs text-slate-400 mt-1">
-                  Reads all four date columns (<strong className="text-slate-200">Day 0</strong>,{' '}
-                  <strong className="text-amber-300">Day 4</strong>,{' '}
-                  <strong className="text-purple-300">Day 8</strong>,{' '}
-                  <strong className="text-rose-300">Day 14</strong>) directly from your spreadsheet and saves them verbatim without Cadence Engine recalculation.
+                  {channel === 'instagram' ? (
+                    <>
+                      Reads your <strong className="text-slate-200">Day 0</strong> date column directly from your spreadsheet for single-touch Instagram DMs (D4/D8/D14 follow-ups are skipped for Instagram).
+                    </>
+                  ) : (
+                    <>
+                      Reads all four date columns (<strong className="text-slate-200">Day 0</strong>,{' '}
+                      <strong className="text-amber-300">Day 4</strong>,{' '}
+                      <strong className="text-purple-300">Day 8</strong>,{' '}
+                      <strong className="text-rose-300">Day 14</strong>) directly from your spreadsheet and saves them verbatim without Cadence Engine recalculation.
+                    </>
+                  )}
                 </p>
               </div>
               <button

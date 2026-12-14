@@ -9,6 +9,7 @@ import {
 import {
   canonicalizeLeadName,
   getLocalTodayDateString,
+  resolveLeadSystemVersion,
   toLocalDateString,
 } from './dispatchLog';
 import {
@@ -21,6 +22,7 @@ import {
 
 export const SALES_PIPELINE_MIGRATION_KEY = 'outreach_sales_pipeline_v2_migrated';
 export const SALES_PIPELINE_SEED_KEY = 'outreach_sales_pipeline_v2_seeded';
+export const OUTREACH_V3_OVERHAUL_MIGRATION_KEY = 'outreach_v3_overhaul_migrated';
 
 export const ALL_CADENCE_LEAD_STATUSES: CadenceLeadStatus[] = [
   'uncontacted',
@@ -772,10 +774,14 @@ export function applyMockupTransition(
 // ONE-TIME MIGRATION & FIRST-RUN SEED (IG-50 & CM-12)
 // ============================================================================
 
-export function migrateSingleLeadForSalesPipeline(lead: ChannelLead): {
+export function migrateSingleLeadForSalesPipeline(
+  lead: ChannelLead,
+  storeChannel?: MultiChannelType
+): {
   lead: ChannelLead;
   changed: boolean;
 } {
+  const rawStatusBefore = String(lead.leadStatus || '').trim().toLowerCase();
   const nextStatus = normalizeLegacyLeadStatus(lead.leadStatus, lead);
   let changed = false;
 
@@ -787,7 +793,7 @@ export function migrateSingleLeadForSalesPipeline(lead: ChannelLead): {
   }
 
   // Legacy 'seen' mapped to 'contacted' while preserving isSeen flag
-  if (String(lead.leadStatus || '').toLowerCase() === 'seen' && !next.isSeen) {
+  if (rawStatusBefore === 'seen' && !next.isSeen) {
     next.isSeen = true;
     changed = true;
   }
@@ -821,6 +827,88 @@ export function migrateSingleLeadForSalesPipeline(lead: ChannelLead): {
     changed = true;
   }
 
+  // V3 Overhaul: Instagram = Single D0 touch only.
+  // Instagram leads in waiting_reply / contacted / seen (or with D0 sent signals) move to closed_no_reply
+  // and leave Today's Schedule permanently, while already-closed / post-reply leads keep their status untouched.
+  const isIgLead =
+    storeChannel === 'instagram' ||
+    next.channel === 'instagram' ||
+    Boolean(
+      extractInstagramHandle(next.instagram) ||
+        extractInstagramHandle(next.platformLink) ||
+        extractInstagramHandle(next.link)
+    );
+
+  if (isIgLead) {
+    // Clear any unsent D4/D8/D14 dates on Instagram leads (no follow-ups exist for IG)
+    if (next.followup1Date && !next.followup1SentDate) {
+      next.followup1Date = undefined;
+      changed = true;
+    }
+    if (next.followup2Date && !next.followup2SentDate) {
+      next.followup2Date = undefined;
+      changed = true;
+    }
+    if (next.followup3Date && !next.followup3SentDate) {
+      next.followup3Date = undefined;
+      changed = true;
+    }
+
+    const effectiveStatus = normalizeLegacyLeadStatus(next.leadStatus, next);
+    const isAlreadyClosedOrPostReply =
+      isProtectedPostReplyStatus(effectiveStatus) || isTerminalLeadStatus(effectiveStatus);
+
+    if (!isAlreadyClosedOrPostReply) {
+      const hasReceivedD0 = Boolean(
+        rawStatusBefore === 'waiting_reply' ||
+          rawStatusBefore === 'contacted' ||
+          rawStatusBefore === 'seen' ||
+          effectiveStatus === 'contacted' ||
+          next.initialSentDate ||
+          next.dmSent ||
+          next.dmSentAt ||
+          next.dispatchDate ||
+          next.dispatchedAt ||
+          next.followup1SentDate ||
+          next.followup2SentDate ||
+          next.followup3SentDate ||
+          (typeof next.followupCount === 'number' && next.followupCount > 0)
+      );
+
+      if (hasReceivedD0) {
+        if (!next.initialSentDate && next.scheduledDate) {
+          next.initialSentDate = next.scheduledDate;
+        }
+        next.leadStatus = 'closed_no_reply';
+        next.isCompleted = true;
+        next.cadenceStatus = next.cadenceStatus === 'cancelled' ? 'cancelled' : 'completed';
+        if (!next.completedAt) {
+          next.completedAt = new Date().toISOString();
+        }
+        next.scheduledDate = undefined;
+        next.dismissedDate = undefined;
+        if (!next.followup1SentDate && !next.followup2SentDate && !next.followup3SentDate) {
+          next.followupCount =
+            typeof next.followupCount === 'number' && next.followupCount > 0 ? next.followupCount : 0;
+        }
+        changed = true;
+      }
+    } else if (next.scheduledDate) {
+      if (!next.initialSentDate && (next.dmSent || next.dmSentAt || next.dispatchDate)) {
+        next.initialSentDate = next.scheduledDate;
+      }
+      next.scheduledDate = undefined;
+      changed = true;
+    }
+  }
+
+  // Cutoff rule (12/15/2026): evaluate system_version strictly from the lead's D0 date
+  const expectedSystemVersion = resolveLeadSystemVersion(next);
+  if (next.system_version !== expectedSystemVersion) {
+    next.system_version = expectedSystemVersion;
+    changed = true;
+  }
+
   return { lead: next, changed };
 }
 
@@ -830,6 +918,7 @@ function buildOrPatchIg50ForeignGrill(existing?: ChannelLead): ChannelLead {
     id: 'IG-50',
     numericId: 50,
     channel: 'instagram',
+    system_version: existing?.system_version || 'legacy',
     sortOrder: existing?.sortOrder ?? 49,
     createdAt: existing?.createdAt || '2026-11-28T12:00:00.000Z',
     link: existing?.link || 'https://instagram.com/foreigngrill',
@@ -868,6 +957,7 @@ function buildOrPatchCm12PitStop(existing?: ChannelLead): ChannelLead {
     id: 'CM-12',
     numericId: 12,
     channel: 'combined',
+    system_version: existing?.system_version || 'legacy',
     sortOrder: existing?.sortOrder ?? 11,
     createdAt: existing?.createdAt || '2026-11-20T12:00:00.000Z',
     link: existing?.link || '',
@@ -891,7 +981,7 @@ function buildOrPatchCm12PitStop(existing?: ChannelLead): ChannelLead {
 }
 
 /**
- * Runs one-time Sales Pipeline migration (idempotent for status normalization)
+ * Runs one-time Sales Pipeline + V3 Overhaul migration (idempotent)
  * and first-run seed injection (IG-50 Foreign Grill & CM-12 Pit Stop Catering).
  */
 export function runSalesPipelineMigrationAndSeed(forceSeedCheck = false): {
@@ -927,7 +1017,7 @@ export function runSalesPipelineMigrationAndSeed(forceSeedCheck = false): {
   let backstageChanged = false;
 
   combined = combined.map((lead) => {
-    const res = migrateSingleLeadForSalesPipeline(lead);
+    const res = migrateSingleLeadForSalesPipeline(lead, 'combined');
     if (res.changed) {
       migratedCount++;
       combinedChanged = true;
@@ -936,7 +1026,7 @@ export function runSalesPipelineMigrationAndSeed(forceSeedCheck = false): {
   });
 
   instagram = instagram.map((lead) => {
-    const res = migrateSingleLeadForSalesPipeline(lead);
+    const res = migrateSingleLeadForSalesPipeline(lead, 'instagram');
     if (res.changed) {
       migratedCount++;
       igChanged = true;
@@ -945,7 +1035,10 @@ export function runSalesPipelineMigrationAndSeed(forceSeedCheck = false): {
   });
 
   backstage = backstage.map((lead) => {
-    const res = migrateSingleLeadForSalesPipeline(lead);
+    const res = migrateSingleLeadForSalesPipeline(
+      lead,
+      lead.archivedFromChannel || lead.channel
+    );
     if (res.changed) {
       migratedCount++;
       backstageChanged = true;
@@ -986,6 +1079,7 @@ export function runSalesPipelineMigrationAndSeed(forceSeedCheck = false): {
   }
 
   localStorage.setItem(SALES_PIPELINE_MIGRATION_KEY, 'true');
+  localStorage.setItem(OUTREACH_V3_OVERHAUL_MIGRATION_KEY, 'true');
 
   if (combinedChanged) {
     localStorage.setItem(COMBINED_LEADS_KEY, JSON.stringify(combined));

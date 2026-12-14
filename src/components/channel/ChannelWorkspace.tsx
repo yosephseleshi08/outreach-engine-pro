@@ -186,12 +186,18 @@ export function ChannelWorkspace({
                 {getChannelLabel(channel)} Workspace
               </h1>
               <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${theme.badge}`}>
-                {channel === 'combined' ? 'Unified Pipeline · 4 Daily Quota' : 'Independent Store'}
+                {channel === 'combined'
+                  ? 'Unified Pipeline · 4 Daily Quota'
+                  : channel === 'instagram'
+                  ? 'Single D0 Touch · 6 Daily Quota'
+                  : 'Independent Store'}
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
               {channel === 'combined'
-                ? 'Unified outreach pipeline for Email & Facebook prospects. Daily Quota: 4 touchpoints.'
+                ? 'Unified outreach pipeline for Email & Facebook prospects. Daily Quota: 4 touchpoints (4-step cadence).'
+                : channel === 'instagram'
+                ? 'Single-touch Day 0 Instagram DM pipeline (no D4/D8/D14 follow-ups). Daily Quota: 6 DMs.'
                 : `Strictly isolated data pipeline for ${getChannelLabel(channel)} outreach and client acquisition.`}
             </p>
           </div>
@@ -203,7 +209,11 @@ export function ChannelWorkspace({
             type="button"
             onClick={() => handleOpenLeadMdModal([])}
             disabled={leads.length === 0}
-            title="Choose 1, multiple, or all leads and export their Prompt & Day 0, 4, 8, 14 sequence (.md)"
+            title={
+              channel === 'instagram'
+                ? 'Choose 1, multiple, or all leads and export their Prompt & Day 0 DM (.md)'
+                : 'Choose 1, multiple, or all leads and export their Prompt & Day 0, 4, 8, 14 sequence (.md)'
+            }
             className="px-3.5 py-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/15 hover:bg-emerald-500/25 disabled:opacity-40 disabled:cursor-not-allowed text-emerald-200 hover:text-white text-xs font-bold flex items-center gap-2 transition cursor-pointer shadow-lg shadow-emerald-950/30 active:scale-95 whitespace-nowrap"
           >
             <FileText className="w-4 h-4 text-emerald-400 shrink-0" />

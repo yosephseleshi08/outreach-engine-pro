@@ -29,6 +29,8 @@ import {
   Zap,
   MessageSquare,
   PauseCircle,
+  Camera,
+  Download,
 } from 'lucide-react';
 import { ChannelLead, MultiChannelType } from '../types';
 import { QuickNoteModal } from './QuickNoteModal';
@@ -37,7 +39,12 @@ import { TestLinkButton } from './TestLinkButton';
 import { EvidenceViewerModal } from './EvidenceViewerModal';
 import { ReplyLoggerModal } from './ReplyLoggerModal';
 import { CooldownTimer } from './CooldownTimer';
-import { getLeadEvidenceCount } from '../utils/evidenceStorage';
+import {
+  getLeadEvidenceCount,
+  getLeadEvidenceImages,
+  getEvidenceImageSrc,
+  downloadEvidenceImage,
+} from '../utils/evidenceStorage';
 import {
   applyMarkBlockedHostile,
   isLeadOutOfAutomatedSequence,
@@ -96,6 +103,7 @@ import {
   isLeadWarmedToday,
   isManualWarmupOverrideEnabled,
   setManualWarmupOverride,
+  resolveLeadSystemVersion,
 } from '../utils/cadenceEngine';
 import {
   getChannelCooldownExpiresAt,
@@ -157,6 +165,8 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   const [evidenceModalLead, setEvidenceModalLead] = useState<ChannelLead | null>(null);
   const [replyModalLead, setReplyModalLead] = useState<ChannelLead | null>(null);
   const [showFrozenOverride, setShowFrozenOverride] = useState(false);
+  const [editingPricePairLeadId, setEditingPricePairLeadId] = useState<string | null>(null);
+  const [pricePairDraft, setPricePairDraft] = useState('');
 
   // Dedicated Modal State for Requirement 2
   // 'none' | 'ig_leads' | 'combined_leads' | 'warmup_leads'
@@ -548,6 +558,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
           if (isLeadOutOfAutomatedSequence(l) || isLeadSuppressedAcrossChannels(l, allLeads) || l.isArchived) {
             return false;
           }
+          if (l.channel === 'instagram' && (l.initialSentDate || l.dmSent)) return false;
           if (isLeadDismissedToday(l)) return false;
           const resolved = resolvedStepByLeadKey.get(`${l.channel}::${l.id}`) ?? resolveLeadCadenceStep(l, todayStr);
           if (resolved.stageNumber !== 0) return false;
@@ -729,6 +740,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
   // - Unsent Day 0 leads: only if scheduled today (or overdue for email-only leads); never pull tomorrow's warmups
   // - Sent leads: ONLY if on exact Day 4, 8, or 14 from initialSentDate (stays hidden on all other days)
   const isStrictDispatchQueueEligible = (lead: ChannelLead, allowOverdueInitialEmail: boolean): boolean => {
+    if (lead.channel === 'instagram' && (lead.initialSentDate || lead.dmSent)) {
+      return false;
+    }
     if (isLeadOutOfAutomatedSequence(lead) || isLeadSuppressedAcrossChannels(lead, allLeads) || lead.isArchived) {
       return false;
     }
@@ -1216,7 +1230,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
             <div>
               <div className="font-bold text-white text-sm flex items-center gap-2 flex-wrap">
                 <span>
-                  ✅ {scheduledToast.count} {scheduledToast.count === 1 ? 'lead' : 'leads'} scheduled. D4 follow-ups queued.
+                  {scheduledToast.channelLabel === 'Instagram'
+                    ? `✅ ${scheduledToast.count} Instagram ${scheduledToast.count === 1 ? 'lead' : 'leads'} logged as Day 0 complete (single touch only).`
+                    : `✅ ${scheduledToast.count} ${scheduledToast.count === 1 ? 'lead' : 'leads'} scheduled. D4 follow-ups queued.`}
                 </span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/10 text-slate-300">
                   {scheduledToast.timestamp}
@@ -1226,7 +1242,9 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-300 mt-0.5">
-                D0 outreach logged natively and automated +4 day cadence timers updated across your dashboard.
+                {scheduledToast.channelLabel === 'Instagram'
+                  ? 'Day 0 DM logged natively and closed cleanly (Instagram is single-touch D0 only).'
+                  : 'D0 outreach logged natively and automated +4 day cadence timers updated across your dashboard.'}
               </p>
             </div>
           </div>
@@ -1447,7 +1465,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                 </div>
                 <p className="text-xs text-slate-300 leading-snug">
                   {todayIgLeads.length > 0
-                    ? `${igInitialDue} Initial DMs and ${igFollowupsDue} Follow-Ups scheduled for dispatch.`
+                    ? `${igInitialDue} Initial DMs scheduled for dispatch (Single D0 touch only).`
                     : 'All Instagram outreach tasks are finished for today.'}
                 </p>
               </div>
@@ -1891,11 +1909,10 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
 
               <div className="p-4 rounded-2xl bg-slate-950/60 border border-white/5 space-y-1">
                 <div className="text-base sm:text-lg font-bold text-white font-mono tracking-tight">
-                  <span className="text-pink-300 font-black text-xl">{igInitialDue}</span> Initial DMs ·{' '}
-                  <span className="text-pink-300 font-black text-xl">{igFollowupsDue}</span> Follow-Ups
+                  <span className="text-pink-300 font-black text-xl">{igInitialDue}</span> Initial DMs
                 </div>
                 <p className="text-[11px] text-slate-400">
-                  Scheduled for today in your local timezone.
+                  Single D0 touch only · No follow-ups.
                 </p>
               </div>
             </div>
@@ -2234,7 +2251,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                     Quota: 6 DMs/Day
                   </span>
                   <span className="text-[11px] font-mono font-bold text-slate-200 bg-white/5 px-2.5 py-0.5 rounded border border-white/10">
-                    {igInitialDue} Initial DMs · {igFollowupsDue} Follow-Ups
+                    {igInitialDue} Initial DMs · Single D0 Touch Only
                   </span>
                 </div>
                 <h3 className="text-xl font-black text-white font-['Outfit'] mt-1">
@@ -2259,7 +2276,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                 <div className="flex items-center gap-2">
                   <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
                   <span className="font-semibold">
-                    ✅ {scheduledToast.count} {scheduledToast.count === 1 ? 'lead' : 'leads'} scheduled. D4 follow-ups queued.
+                    ✅ {scheduledToast.count} Instagram {scheduledToast.count === 1 ? 'lead' : 'leads'} logged as Day 0 complete (single touch only).
                   </span>
                 </div>
                 <button
@@ -2301,7 +2318,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                     <span>Native Instagram Scheduling (12-Min Gaps)</span>
                   </div>
                   <p className="text-[11px] text-slate-300">
-                    Already queued these DMs natively on Instagram? Log all {eligibleIgScheduledLeads.length} ready IG leads as D0 and queue D4 follow-ups immediately (bypasses 12-min lock).
+                    Already queued these DMs natively on Instagram? Log all {eligibleIgScheduledLeads.length} ready IG leads as Day 0 complete (single touch only, bypasses 12-min lock).
                   </p>
                 </div>
                 <button
@@ -2527,7 +2544,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                               className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition shadow-lg shadow-indigo-600/25 flex items-center gap-1.5 cursor-pointer active:scale-95"
                               title={
                                 stageNumber === 0
-                                  ? 'Log as scheduled natively on Instagram (bypasses 12-minute lock and queues D4 follow-up)'
+                                  ? 'Log Day 0 Initial DM as sent (single touch only — marks lead complete, bypasses 12-min lock)'
                                   : `Log Day ${stageNumber} Follow-Up as sent (bypasses 12-minute lock)`
                               }
                             >
@@ -2736,6 +2753,20 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                             <Mail className="w-3 h-3 shrink-0" />
                             <span>{stepBadgeLabel}</span>
                           </span>
+                          {(() => {
+                            const sysVer = resolveLeadSystemVersion(lead);
+                            return (
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                                  sysVer === 'new'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-slate-800/80 text-slate-300 border-white/10'
+                                }`}
+                              >
+                                {sysVer === 'new' ? 'NEW · D0 Evidence' : 'LEGACY · D8 Evidence'}
+                              </span>
+                            );
+                          })()}
                         </div>
 
                         {/* Requirement 6: Blind Route Link / Copy Email for Manual Verification */}
@@ -2797,6 +2828,142 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                         </p>
                       </div>
 
+                      {/* Day 0 Screenshot Evidence + Verified Price Pair for NEW Email/Combined Leads (no lock) */}
+                      {stageNumber === 0 && resolveLeadSystemVersion(lead) === 'new' && (() => {
+                        const evidenceImages = getLeadEvidenceImages(lead);
+                        const isEditingPrice = editingPricePairLeadId === lead.id;
+                        return (
+                          <div className="p-3.5 rounded-xl bg-purple-950/20 border border-purple-500/30 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 text-xs font-bold text-purple-200 font-['Outfit']">
+                                <Camera className="w-4 h-4 text-purple-400 shrink-0" />
+                                <span>Day 0 Evidence &amp; Verified Price Pair</span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setEvidenceModalLead(lead)}
+                                className="px-3 py-1 rounded-lg bg-purple-600/80 hover:bg-purple-500 text-white text-[11px] font-bold transition cursor-pointer"
+                              >
+                                {evidenceImages.length > 0 ? '+ Add / Manage Screenshots' : '+ Upload Evidence'}
+                              </button>
+                            </div>
+
+                            {/* Verified Price Pair Row */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900/80 border border-white/10 rounded-lg px-3 py-2 text-xs">
+                              {isEditingPrice ? (
+                                <div className="flex flex-wrap items-center gap-2 w-full">
+                                  <span className="text-[11px] font-mono text-emerald-300 font-semibold">
+                                    Verified Price Pair:
+                                  </span>
+                                  <input
+                                    type="text"
+                                    value={pricePairDraft}
+                                    onChange={(e) => setPricePairDraft(e.target.value)}
+                                    placeholder="e.g. $299 / $199"
+                                    className="flex-1 min-w-[160px] px-2.5 py-1 rounded bg-slate-950 border border-emerald-500/40 text-xs text-white focus:outline-none focus:border-emerald-400"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleUpdateLead({
+                                        ...lead,
+                                        verifiedPricePair: pricePairDraft.trim() || undefined,
+                                      });
+                                      setEditingPricePairLeadId(null);
+                                      setPricePairDraft('');
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPricePairLeadId(null);
+                                      setPricePairDraft('');
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 text-slate-300 text-[11px] font-bold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-[11px] font-mono text-slate-400">Verified Price Pair:</span>
+                                    {lead.verifiedPricePair ? (
+                                      <span className="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 font-mono font-bold text-[11px]">
+                                        💰 {lead.verifiedPricePair}
+                                      </span>
+                                    ) : (
+                                      <span className="text-[11px] font-mono text-amber-300/80">
+                                        Not set (optional — add manually if needed)
+                                      </span>
+                                    )}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingPricePairLeadId(lead.id);
+                                      setPricePairDraft(lead.verifiedPricePair || '');
+                                    }}
+                                    className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-indigo-300 cursor-pointer"
+                                  >
+                                    {lead.verifiedPricePair ? 'Edit Price Pair' : '+ Add Price Pair'}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+
+                            {/* Day 0 Screenshot Thumbnails */}
+                            {evidenceImages.length > 0 ? (
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {evidenceImages.map((img, idx) => (
+                                  <div
+                                    key={img.id || idx}
+                                    className="flex items-center gap-2.5 p-2 rounded-lg bg-slate-900/90 border border-purple-500/25"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => setEvidenceModalLead(lead)}
+                                      className="w-16 h-12 rounded overflow-hidden border border-white/10 bg-black shrink-0 cursor-pointer hover:opacity-90 transition"
+                                      title="Click to inspect full screenshot"
+                                    >
+                                      <img
+                                        src={getEvidenceImageSrc(img)}
+                                        alt={img.fileName || `Evidence ${idx + 1}`}
+                                        className="w-full h-full object-cover"
+                                      />
+                                    </button>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="text-[11px] font-bold text-white truncate">
+                                        {img.fileName || `Screenshot ${idx + 1}`}
+                                      </div>
+                                      <div className="text-[10px] font-mono text-slate-400">
+                                        Ready for Day 0 attachment
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => downloadEvidenceImage(img, lead.name, idx)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/30 border border-indigo-500/30 text-indigo-200 text-[11px] font-bold flex items-center gap-1 cursor-pointer shrink-0"
+                                      title="Download raw screenshot"
+                                    >
+                                      <Download className="w-3 h-3" />
+                                      <span>Download</span>
+                                    </button>
+                                  </div>
+                                ))}
+                              </div>
+                            ) : (
+                              <div className="text-[11px] text-slate-300 bg-slate-900/60 border border-dashed border-purple-500/30 rounded-lg px-3 py-2">
+                                No Day 0 screenshot uploaded yet — add manually before sending if needed (no system lock).
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       {/* Action Bar */}
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -2843,7 +3010,7 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                             🚫 Mark Blocked
                           </button>
 
-                          {stageNumber === 8 && (
+                          {((stageNumber === 0 && resolveLeadSystemVersion(lead) === 'new') || stageNumber === 8) && (
                             <button
                               type="button"
                               onClick={() => setEvidenceModalLead(lead)}

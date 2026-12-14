@@ -10,6 +10,7 @@ import {
   getMockupImage,
 } from './indexedDbVault';
 import { invalidateHostileSuppressionCache } from './salesPipeline';
+import { getLeadDay0Date, resolveLeadSystemVersion } from './dispatchLog';
 
 const STORAGE_PREFIX = 'outreach_channel_leads_';
 const PITCH_BACKUP_PREFIX = 'outreach_pitch_backup_';
@@ -1472,8 +1473,39 @@ export function getLeadPromptText(lead: ChannelLead): string {
   ).trim();
 }
 
-export function getLeadSequenceSteps(lead: ChannelLead): SequenceStepExport[] {
+export function getLeadExportMetadata(
+  lead: ChannelLead,
+  channelOverride?: MultiChannelType
+): {
+  system: 'legacy' | 'new';
+  channel: 'email' | 'instagram';
+  d0Date: string;
+  screenshotOn: 'D0' | 'D8' | 'none';
+} {
+  const d0Date = getLeadDay0Date(lead) || 'none';
+  const system: 'legacy' | 'new' = resolveLeadSystemVersion(lead);
+  const effectiveChannel = channelOverride || lead.channel;
+  const isIg = effectiveChannel === 'instagram' || Boolean(getLeadInstagram(lead));
+  const channel: 'email' | 'instagram' = isIg ? 'instagram' : 'email';
+  const screenshotOn: 'D0' | 'D8' | 'none' =
+    channel === 'instagram' ? 'none' : system === 'new' ? 'D0' : 'D8';
+  return { system, channel, d0Date, screenshotOn };
+}
+
+export function formatLeadExportHeader(
+  lead: ChannelLead,
+  channelOverride?: MultiChannelType
+): string {
+  const { system, channel, d0Date, screenshotOn } = getLeadExportMetadata(lead, channelOverride);
+  return `System: ${system} | Channel: ${channel} | D0: ${d0Date} | Screenshot on: ${screenshotOn}`;
+}
+
+export function getLeadSequenceSteps(
+  lead: ChannelLead,
+  channelOverride?: MultiChannelType
+): SequenceStepExport[] {
   const followupCount = typeof lead.followupCount === 'number' ? lead.followupCount : 0;
+  const { channel } = getLeadExportMetadata(lead, channelOverride);
 
   const step1Sent = Boolean(
     lead.initialSentDate ||
@@ -1484,6 +1516,20 @@ export function getLeadSequenceSteps(lead: ChannelLead): SequenceStepExport[] {
       lead.followup3SentDate ||
       followupCount >= 1
   );
+
+  const day0Step: SequenceStepExport = {
+    dayNumber: 0,
+    shortLabel: 'Day 0',
+    label: channel === 'instagram' ? 'Day 0 — Initial DM (Single-Touch)' : 'Day 0 — Initial Outreach Pitch',
+    message: (lead.initialDM || lead.customPitch || lead.stagedDmMiniPitch || '').trim(),
+    sent: step1Sent,
+    sentDate: toCleanDateStr(lead.initialSentDate) || toCleanDateStr(lead.dmSentAt),
+  };
+
+  const step2Msg = (lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '').trim();
+  const step3Msg = (lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '').trim();
+  const step4Msg = (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim();
+
   const step2Sent = Boolean(
     lead.followup1SentDate ||
       lead.followup2SentDate ||
@@ -1495,20 +1541,48 @@ export function getLeadSequenceSteps(lead: ChannelLead): SequenceStepExport[] {
   );
   const step4Sent = Boolean(lead.followup3SentDate || followupCount >= 3);
 
+  if (channel === 'instagram') {
+    const steps: SequenceStepExport[] = [day0Step];
+    if (step2Msg || step2Sent) {
+      steps.push({
+        dayNumber: 4,
+        shortLabel: 'Day 4',
+        label: 'Day 4 — Historical Follow-Up Record',
+        message: step2Msg,
+        sent: step2Sent,
+        sentDate: toCleanDateStr(lead.followup1SentDate),
+      });
+    }
+    if (step3Msg || step3Sent) {
+      steps.push({
+        dayNumber: 8,
+        shortLabel: 'Day 8',
+        label: 'Day 8 — Historical Follow-Up Record',
+        message: step3Msg,
+        sent: step3Sent,
+        sentDate: toCleanDateStr(lead.followup2SentDate),
+      });
+    }
+    if (step4Msg || step4Sent) {
+      steps.push({
+        dayNumber: 14,
+        shortLabel: 'Day 14',
+        label: 'Day 14 — Historical Breakup Record',
+        message: step4Msg,
+        sent: step4Sent,
+        sentDate: toCleanDateStr(lead.followup3SentDate),
+      });
+    }
+    return steps;
+  }
+
   return [
-    {
-      dayNumber: 0,
-      shortLabel: 'Day 0',
-      label: 'Day 0 — Initial DM Pitch Hook',
-      message: (lead.initialDM || lead.customPitch || lead.stagedDmMiniPitch || '').trim(),
-      sent: step1Sent,
-      sentDate: toCleanDateStr(lead.initialSentDate) || toCleanDateStr(lead.dmSentAt),
-    },
+    day0Step,
     {
       dayNumber: 4,
       shortLabel: 'Day 4',
       label: 'Day 4 — Follow-Up (Value Check-In)',
-      message: (lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '').trim(),
+      message: step2Msg,
       sent: step2Sent,
       sentDate: toCleanDateStr(lead.followup1SentDate),
     },
@@ -1516,7 +1590,7 @@ export function getLeadSequenceSteps(lead: ChannelLead): SequenceStepExport[] {
       dayNumber: 8,
       shortLabel: 'Day 8',
       label: 'Day 8 — Follow-Up (Social Proof / Case Study)',
-      message: (lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '').trim(),
+      message: step3Msg,
       sent: step3Sent,
       sentDate: toCleanDateStr(lead.followup2SentDate),
     },
@@ -1524,7 +1598,7 @@ export function getLeadSequenceSteps(lead: ChannelLead): SequenceStepExport[] {
       dayNumber: 14,
       shortLabel: 'Day 14',
       label: 'Day 14 — Breakup (Final Nudge / 60s Loom)',
-      message: (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim(),
+      message: step4Msg,
       sent: step4Sent,
       sentDate: toCleanDateStr(lead.followup3SentDate),
     },
@@ -1546,7 +1620,7 @@ export function buildLeadMarkdownFileName(lead: ChannelLead): string {
 
 /**
  * Generates a standalone Markdown file for a single lead containing
- * its Prompt and full Day 0, Day 4, Day 8, and Day 14 sequence pitch.
+ * the System/Channel/Screenshot header, Prompt, and Day 0 (IG) or 4-step (Email) sequence pitch.
  */
 export function generateSingleLeadMarkdown(
   lead: ChannelLead,
@@ -1555,13 +1629,16 @@ export function generateSingleLeadMarkdown(
   const workspaceName = getChannelLabel(channelOverride || lead.channel);
   const exportDate = getLocalTodayStr();
   const promptText = getLeadPromptText(lead);
-  const steps = getLeadSequenceSteps(lead);
+  const metaHeader = formatLeadExportHeader(lead, channelOverride);
+  const { channel } = getLeadExportMetadata(lead, channelOverride);
+  const steps = getLeadSequenceSteps(lead, channelOverride);
 
   const metaLines: string[] = [
     `- **Lead ID:** ${lead.id}`,
     `- **Workspace:** ${workspaceName}`,
   ];
   if (lead.voiceType) metaLines.push(`- **Voice Type:** ${lead.voiceType}`);
+  if (lead.verifiedPricePair) metaLines.push(`- **Verified Price Pair:** ${lead.verifiedPricePair}`);
   if (lead.link) metaLines.push(`- **Primary Link:** ${lead.link}`);
   if (lead.instagram) metaLines.push(`- **Instagram:** ${lead.instagram}`);
   if (lead.facebook) metaLines.push(`- **Facebook:** ${lead.facebook}`);
@@ -1574,6 +1651,7 @@ export function generateSingleLeadMarkdown(
   metaLines.push(`- **Exported:** ${exportDate}`);
 
   const lines: string[] = [
+    metaHeader,
     `# ${lead.id} — ${lead.name || 'Unnamed Lead'}`,
     '',
     ...metaLines,
@@ -1586,7 +1664,9 @@ export function generateSingleLeadMarkdown(
     '',
     '---',
     '',
-    '## 4-Step Outreach Sequence (Day 0, Day 4, Day 8, Day 14)',
+    channel === 'instagram'
+      ? '## Day 0 Initial DM (Single-Touch)'
+      : '## 4-Step Outreach Sequence (Day 0, Day 4, Day 8, Day 14)',
     '',
   ];
 
@@ -1663,8 +1743,8 @@ export function exportSelectedLeadsMarkdown(
 }
 
 /**
- * Generates a Markdown document for channel leads with each lead's Prompt first,
- * followed by the 4-Step Multi-Channel Sequence with sent marks on each step.
+ * Generates a Markdown document for channel leads with System/Channel/Screenshot header
+ * at the top of each lead block, followed by Prompt and D0 (IG) or 4-Step (Email) sequence.
  */
 export function generateChannelMarkdown(
   channel: MultiChannelType,
@@ -1680,15 +1760,20 @@ export function generateChannelMarkdown(
   });
 
   const sections: string[] = [
-    `# ${channelName} — Leads & 4-Step Sequence Export`,
+    channel === 'instagram'
+      ? `# ${channelName} — Leads & Day 0 Single-Touch Export`
+      : `# ${channelName} — Leads & 4-Step Sequence Export`,
     `Exported: ${exportDate} · Total Leads: ${orderedLeads.length}`,
   ];
 
   for (const lead of orderedLeads) {
     const promptText = getLeadPromptText(lead);
-    const steps = getLeadSequenceSteps(lead);
+    const metaHeader = formatLeadExportHeader(lead, channel);
+    const { channel: leadChannel } = getLeadExportMetadata(lead, channel);
+    const steps = getLeadSequenceSteps(lead, channel);
 
     const metaParts: string[] = [];
+    if (lead.verifiedPricePair) metaParts.push(`**Verified Price Pair:** ${lead.verifiedPricePair}`);
     if (lead.link) metaParts.push(`**Link:** ${lead.link}`);
     if (lead.scheduledDate) {
       metaParts.push(`**Scheduled:** ${toCleanDateStr(lead.scheduledDate) || lead.scheduledDate}`);
@@ -1698,6 +1783,7 @@ export function generateChannelMarkdown(
     const leadLines: string[] = [
       '---',
       '',
+      metaHeader,
       `## ${lead.id} — ${lead.name || 'Unnamed Lead'}`,
     ];
 
@@ -1711,7 +1797,7 @@ export function generateChannelMarkdown(
       '',
       promptText ? formatMarkdownBlockquote(promptText) : '_No prompt saved._',
       '',
-      '### 4-Step Multi-Channel Sequence',
+      leadChannel === 'instagram' ? '### Day 0 Single-Touch DM' : '### 4-Step Multi-Channel Sequence',
       ''
     );
 

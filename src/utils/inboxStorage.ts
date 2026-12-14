@@ -1,6 +1,6 @@
 import { InboxLead, MultiChannelType, ChannelLead } from '../types';
 import { getNextLeadId, saveChannelLeads, loadChannelLeads, hasSocialWarmupLink } from './channelStorage';
-import { getNextAvailableScheduleDate } from './cadenceEngine';
+import { getNextAvailableScheduleDate, resolveLeadSystemVersion } from './cadenceEngine';
 import { getStrictVoiceTypeForId, recalculateAllVoiceTypes } from './voiceTypeEngine';
 import { extractInstagramHandle, findNormalizedDuplicateMatches } from './leadLifecycle';
 import { saveInboxLeadsToIdb, loadInboxLeadsFromIdb } from './indexedDbVault';
@@ -46,6 +46,12 @@ export function compactRawDetails(raw: any): Record<string, any> | undefined {
     'Area',
     'fb_message_restricted',
     'restricted',
+    'verifiedPricePair',
+    'verified_price_pair',
+    'pricePair',
+    'price_pair',
+    'priceRange',
+    'price_range',
   ];
 
   for (const key of scalarKeys) {
@@ -585,6 +591,18 @@ export function parseQualifiedLeadsJson(jsonText: string): InboxLead[] {
       ''
     ).trim();
 
+    const rawVerifiedPricePair = String(
+      it.verifiedPricePair ||
+      it.verified_price_pair ||
+      it.pricePair ||
+      it.price_pair ||
+      it.priceRange ||
+      it.price_range ||
+      it.lead?.verifiedPricePair ||
+      it.details?.verifiedPricePair ||
+      ''
+    ).trim();
+
     result.push({
       id: `inbox-${Date.now()}-${i}-${Math.random().toString(36).substring(2, 8)}`,
       name: name || 'Qualified Prospect',
@@ -598,6 +616,7 @@ export function parseQualifiedLeadsJson(jsonText: string): InboxLead[] {
       city: rawCity || undefined,
       location: rawCity || undefined,
       prompt,
+      verifiedPricePair: rawVerifiedPricePair || undefined,
       uploadedAt: nowIso,
       rawDetails: compactRawDetails(it),
     });
@@ -754,6 +773,16 @@ export function acceptInboxLeadIntoCrm(
     rawDetails: lead.rawDetails,
   });
 
+  const extractedPricePair = String(
+    lead.verifiedPricePair ||
+      lead.rawDetails?.verifiedPricePair ||
+      lead.rawDetails?.verified_price_pair ||
+      lead.rawDetails?.pricePair ||
+      lead.rawDetails?.price_pair ||
+      lead.rawDetails?.priceRange ||
+      ''
+  ).trim();
+
   const newChannelLead: ChannelLead = {
     id,
     numericId,
@@ -765,6 +794,11 @@ export function acceptInboxLeadIntoCrm(
     email: extractedEmail || undefined,
     city: leadCity || undefined,
     channel: targetChannel,
+    system_version: resolveLeadSystemVersion({
+      scheduledDate: assignedScheduleDate,
+      createdAt: nowIso,
+    }),
+    verifiedPricePair: extractedPricePair || undefined,
     voiceType: getStrictVoiceTypeForId(numericId, targetChannel),
     isVoiceTypeOverridden: false,
     sortOrder: 0,
@@ -776,7 +810,7 @@ export function acceptInboxLeadIntoCrm(
     prompt: lead.prompt || undefined,
     leadAnalysis: lead.prompt || undefined,
     analysisSavedAt: lead.prompt ? nowIso : undefined,
-    // 4-step sequence messages start empty until operator writes them:
+    // Sequence messages start empty until operator writes them:
     initialDM: '',
     customPitch: '',
     stagedDmMiniPitch: '',
@@ -943,6 +977,16 @@ export function acceptAllInboxLeadsIntoCrm(
       rawDetails: lead.rawDetails,
     });
 
+    const extractedPricePair = String(
+      lead.verifiedPricePair ||
+        lead.rawDetails?.verifiedPricePair ||
+        lead.rawDetails?.verified_price_pair ||
+        lead.rawDetails?.pricePair ||
+        lead.rawDetails?.price_pair ||
+        lead.rawDetails?.priceRange ||
+        ''
+    ).trim();
+
     const newChannelLead: ChannelLead = {
       id,
       numericId,
@@ -954,6 +998,11 @@ export function acceptAllInboxLeadsIntoCrm(
       email: extractedEmail || undefined,
       city: leadCity || undefined,
       channel: targetChannel,
+      system_version: resolveLeadSystemVersion({
+        scheduledDate: assignedScheduleDate,
+        createdAt: nowIso,
+      }),
+      verifiedPricePair: extractedPricePair || undefined,
       voiceType: getStrictVoiceTypeForId(numericId, targetChannel),
       isVoiceTypeOverridden: false,
       sortOrder: currentTargetList.length,

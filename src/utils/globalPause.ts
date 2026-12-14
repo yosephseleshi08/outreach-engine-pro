@@ -1,5 +1,5 @@
 import { ChannelLead, MultiChannelType } from '../types';
-import { getLocalTodayDateString, toLocalDateString } from './dispatchLog';
+import { getLocalTodayDateString, resolveLeadSystemVersion, toLocalDateString } from './dispatchLog';
 
 export const GLOBAL_PAUSE_KEY = 'crm_global_pause_v1';
 
@@ -510,7 +510,7 @@ export function shiftLeadsForPausedDays(
         fuCount > 0
     );
 
-    if (hasInitialSent && fuCount >= 3) {
+    if (hasInitialSent && (lead.channel === 'instagram' || fuCount >= 3)) {
       return lead;
     }
 
@@ -523,20 +523,22 @@ export function shiftLeadsForPausedDays(
         next.scheduledDate = addCalendarDaysLocal(normScheduled, pausedDays);
         changed = true;
       }
-      const normF1 = toLocalDateString(lead.followup1Date);
-      if (normF1) {
-        next.followup1Date = addCalendarDaysLocal(normF1, pausedDays);
-        changed = true;
-      }
-      const normF2 = toLocalDateString(lead.followup2Date);
-      if (normF2) {
-        next.followup2Date = addCalendarDaysLocal(normF2, pausedDays);
-        changed = true;
-      }
-      const normF3 = toLocalDateString(lead.followup3Date);
-      if (normF3) {
-        next.followup3Date = addCalendarDaysLocal(normF3, pausedDays);
-        changed = true;
+      if (lead.channel !== 'instagram') {
+        const normF1 = toLocalDateString(lead.followup1Date);
+        if (normF1) {
+          next.followup1Date = addCalendarDaysLocal(normF1, pausedDays);
+          changed = true;
+        }
+        const normF2 = toLocalDateString(lead.followup2Date);
+        if (normF2) {
+          next.followup2Date = addCalendarDaysLocal(normF2, pausedDays);
+          changed = true;
+        }
+        const normF3 = toLocalDateString(lead.followup3Date);
+        if (normF3) {
+          next.followup3Date = addCalendarDaysLocal(normF3, pausedDays);
+          changed = true;
+        }
       }
     } else {
       const baseInitial =
@@ -588,6 +590,7 @@ export function shiftLeadsForPausedDays(
     }
 
     if (changed) {
+      next.system_version = resolveLeadSystemVersion(next);
       shiftedCount += 1;
       return next;
     }

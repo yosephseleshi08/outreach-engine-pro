@@ -5,6 +5,7 @@ import {
   getLocalTodayStr,
   isEmailOnlyLead,
   normalizeToLocalDateStr,
+  resolveLeadSystemVersion,
 } from './cadenceEngine';
 
 export interface ParsedScheduleRow {
@@ -610,14 +611,32 @@ export function applyExactScheduleDatesToLead(
   todayStr = getLocalTodayStr()
 ): ChannelLead {
   const emailOnly = isEmailOnlyLead(lead);
+  const isIg = lead.channel === 'instagram';
 
   if (!row.day0) {
-    return {
+    if (isIg) {
+      const nextLead: ChannelLead = {
+        ...lead,
+        followup1Date: lead.followup1SentDate ? lead.followup1Date : undefined,
+        followup2Date: lead.followup2SentDate ? lead.followup2Date : undefined,
+        followup3Date: lead.followup3SentDate ? lead.followup3Date : undefined,
+        dismissedDate: undefined,
+      };
+      return {
+        ...nextLead,
+        system_version: resolveLeadSystemVersion(nextLead),
+      };
+    }
+    const nextLead: ChannelLead = {
       ...lead,
       followup1Date: row.day4 ?? lead.followup1Date,
       followup2Date: row.day8 ?? lead.followup2Date,
       followup3Date: row.day14 ?? lead.followup3Date,
       dismissedDate: undefined,
+    };
+    return {
+      ...nextLead,
+      system_version: resolveLeadSystemVersion(nextLead),
     };
   }
 
@@ -626,11 +645,11 @@ export function applyExactScheduleDatesToLead(
 
   // Use explicit spreadsheet follow-up columns if present; otherwise recalculate from new Day 0
   // (4, 8, and 14 working days skipping Sundays and Freeze Days) instead of keeping old stale dates.
-  const exactFu1 = row.day4 ?? recalculated.followup1Date;
-  const exactFu2 = row.day8 ?? recalculated.followup2Date;
-  const exactFu3 = row.day14 ?? recalculated.followup3Date;
+  const exactFu1 = isIg ? (lead.followup1SentDate ? lead.followup1Date : undefined) : (row.day4 ?? recalculated.followup1Date);
+  const exactFu2 = isIg ? (lead.followup2SentDate ? lead.followup2Date : undefined) : (row.day8 ?? recalculated.followup2Date);
+  const exactFu3 = isIg ? (lead.followup3SentDate ? lead.followup3Date : undefined) : (row.day14 ?? recalculated.followup3Date);
 
-  // Past Day 0 -> already sent/dispatched in sequence, preserve exact followup1Date/2Date/3Date
+  // Past Day 0 -> already sent/dispatched in sequence, preserve exact followup1Date/2Date/3Date (or complete for IG)
   if (day0 < todayStr) {
     const isProtectedOrTerminal =
       lead.leadStatus === 'replied' ||
@@ -644,11 +663,12 @@ export function applyExactScheduleDatesToLead(
       Boolean(lead.permanent_suppression);
 
     const preservedCompleted =
+      isIg ||
       lead.cadenceStatus === 'completed' ||
       isProtectedOrTerminal ||
       lead.isCompleted;
 
-    return {
+    const nextLead: ChannelLead = {
       ...lead,
       initialSentDate: day0,
       dispatchDate: day0,
@@ -656,7 +676,11 @@ export function applyExactScheduleDatesToLead(
       dispatchedAt: lead.dispatchedAt || `${day0}T12:00:00`,
       dmSentAt: lead.dmSentAt || `${day0}T12:00:00`,
       status: 'dispatched',
-      leadStatus: isProtectedOrTerminal ? lead.leadStatus : 'contacted',
+      leadStatus: isProtectedOrTerminal
+        ? lead.leadStatus
+        : isIg
+        ? 'closed_no_reply'
+        : 'contacted',
       cadenceStatus:
         lead.cadenceStatus === 'cancelled' || lead.permanent_suppression || lead.leadStatus === 'hostile'
           ? 'cancelled'
@@ -664,10 +688,11 @@ export function applyExactScheduleDatesToLead(
           ? 'completed'
           : 'running',
       isCompleted: Boolean(preservedCompleted),
-      followupCount:
-        typeof lead.followupCount === 'number' && !Number.isNaN(lead.followupCount)
-          ? lead.followupCount
-          : 0,
+      followupCount: isIg
+        ? (typeof lead.followupCount === 'number' && lead.followupCount > 0 ? lead.followupCount : 0)
+        : typeof lead.followupCount === 'number' && !Number.isNaN(lead.followupCount)
+        ? lead.followupCount
+        : 0,
       followup1Date: exactFu1,
       followup2Date: exactFu2,
       followup3Date: exactFu3,
@@ -677,27 +702,35 @@ export function applyExactScheduleDatesToLead(
       scheduledDate: undefined,
       dismissedDate: undefined,
     };
+    return {
+      ...nextLead,
+      system_version: resolveLeadSystemVersion(nextLead),
+    };
   }
 
   // Day 0 === today and lead was already marked sent on that exact Day 0: keep sent state & store exact D4/D8/D14
   const existingInitial = normalizeToLocalDateStr(lead.initialSentDate);
   if (day0 === todayStr && lead.dmSent && existingInitial === day0) {
-    return {
+    const nextLead: ChannelLead = {
       ...lead,
       followup1Date: exactFu1,
       followup2Date: exactFu2,
       followup3Date: exactFu3,
       dismissedDate: undefined,
     };
+    return {
+      ...nextLead,
+      system_version: resolveLeadSystemVersion(nextLead),
+    };
   }
 
-  // Day 0 is today or future (unsent): assign exact scheduledDate + exact D4/D8/D14
+  // Day 0 is today or future (unsent): assign exact scheduledDate + exact D4/D8/D14 (none for IG)
   const hasAnySentFollowup = Boolean(
     lead.followup1SentDate || lead.followup2SentDate || lead.followup3SentDate
   );
 
-  if (hasAnySentFollowup) {
-    return {
+  if (hasAnySentFollowup && !isIg) {
+    const nextLead: ChannelLead = {
       ...lead,
       scheduledDate: day0,
       followup1Date: exactFu1,
@@ -705,9 +738,13 @@ export function applyExactScheduleDatesToLead(
       followup3Date: exactFu3,
       dismissedDate: undefined,
     };
+    return {
+      ...nextLead,
+      system_version: resolveLeadSystemVersion(nextLead),
+    };
   }
 
-  return {
+  const nextLead: ChannelLead = {
     ...lead,
     scheduledDate: day0,
     initialSentDate: undefined,
@@ -724,6 +761,10 @@ export function applyExactScheduleDatesToLead(
     warmupStatus: emailOnly ? 'warmed' : (lead.warmupStatus || (lead.isWarmedUp ? 'warmed' : 'locked')),
     isWarmedUp: emailOnly ? true : lead.isWarmedUp,
     dismissedDate: undefined,
+  };
+  return {
+    ...nextLead,
+    system_version: resolveLeadSystemVersion(nextLead),
   };
 }
 

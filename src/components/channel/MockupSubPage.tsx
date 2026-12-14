@@ -11,7 +11,6 @@ import {
   ZoomIn,
   Search,
   Image as ImageIcon,
-  CheckCircle2,
 } from 'lucide-react';
 import { ChannelLead, EvidenceImage, MultiChannelType } from '../../types';
 import { getChannelLabel, getPlatformLink } from '../../utils/channelStorage';
@@ -21,7 +20,6 @@ import {
   getLeadEvidenceImages,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
-  upscaleAndAddEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
   deleteEvidenceImageFromLead,
   downloadEvidenceImage,
@@ -41,9 +39,8 @@ export function MockupSubPage({
   onUpdateLeads,
   onNavigateToLead,
 }: MockupSubPageProps) {
-  const [loadingModes, setLoadingModes] = useState<Record<string, 'upload' | 'upscale'>>({});
+  const [loadingModes, setLoadingModes] = useState<Record<string, 'upload'>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [statusBanner, setStatusBanner] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'with_evidence' | 'missing'>('all');
   const [zoomModal, setZoomModal] = useState<{
@@ -53,7 +50,6 @@ export function MockupSubPage({
   } | null>(null);
 
   const uploadInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
-  const upscaleInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const replaceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   const persistUpdatedLead = (updatedLead: ChannelLead) => {
@@ -71,7 +67,6 @@ export function MockupSubPage({
   const handleUploadEvidence = async (lead: ChannelLead, fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setErrorBanner(null);
-    setStatusBanner(null);
     setLoadingModes((prev) => ({ ...prev, [lead.id]: 'upload' }));
 
     try {
@@ -96,41 +91,6 @@ export function MockupSubPage({
     }
   };
 
-  const handleUpscaleTo4KUpload = async (lead: ChannelLead, fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    setErrorBanner(null);
-    setStatusBanner(null);
-    setLoadingModes((prev) => ({ ...prev, [lead.id]: 'upscale' }));
-
-    try {
-      const { updatedLead, addedCount, upscaledCount, errors, warnings, lastOutputSize } =
-        await upscaleAndAddEvidenceImagesToLead(lead, Array.from(fileList));
-
-      if (addedCount > 0) {
-        persistUpdatedLead(updatedLead);
-        if (upscaledCount > 0) {
-          const dimText = lastOutputSize ? ` (${lastOutputSize.width}×${lastOutputSize.height})` : '';
-          setStatusBanner(
-            `✨ Upscaled ${upscaledCount} screenshot${upscaledCount === 1 ? '' : 's'} to 4K${dimText} for ${lead.name} and saved to Evidence Locker.`
-          );
-        }
-      }
-
-      const notices = [...warnings, ...errors];
-      if (notices.length > 0) {
-        setErrorBanner(notices.join(' '));
-      }
-    } finally {
-      setLoadingModes((prev) => {
-        const next = { ...prev };
-        delete next[lead.id];
-        return next;
-      });
-      const input = upscaleInputRefs.current[lead.id];
-      if (input) input.value = '';
-    }
-  };
-
   const handleReplaceEvidence = async (
     lead: ChannelLead,
     imageId: string,
@@ -138,7 +98,6 @@ export function MockupSubPage({
   ) => {
     if (!file) return;
     setErrorBanner(null);
-    setStatusBanner(null);
     setLoadingModes((prev) => ({ ...prev, [lead.id]: 'upload' }));
 
     try {
@@ -210,7 +169,7 @@ export function MockupSubPage({
             <span>📸 {getChannelLabel(channel)} Evidence Locker</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Upload and store up to 3 mockup screenshots (PNG, JPG) per lead in LocalStorage for instant Day 8 &amp; Day 14 download.
+            Upload and store up to 3 raw mockup screenshots (PNG, JPG, WebP) per lead in LocalStorage for instant Day 0 (new) and Day 8 (legacy) download.
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs font-mono text-slate-400 bg-slate-950/60 px-3.5 py-2 rounded-xl border border-white/10 self-start sm:self-auto">
@@ -238,23 +197,6 @@ export function MockupSubPage({
             type="button"
             onClick={() => setErrorBanner(null)}
             className="text-amber-300 hover:text-white cursor-pointer p-1"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      )}
-
-      {/* 4K Success Banner */}
-      {statusBanner && (
-        <div className="p-3.5 rounded-2xl border border-emerald-500/40 bg-emerald-500/10 text-emerald-200 text-xs flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-            <span>{statusBanner}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setStatusBanner(null)}
-            className="text-emerald-300 hover:text-white cursor-pointer p-1"
           >
             <X className="w-4 h-4" />
           </button>
@@ -348,18 +290,6 @@ export function MockupSubPage({
                   onChange={(e) => handleUploadEvidence(lead, e.target.files)}
                 />
 
-                {/* Hidden Multi-File 4K Upscale Input */}
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/jpg,image/webp,.png,.jpg,.jpeg,.webp"
-                  multiple
-                  ref={(el) => {
-                    upscaleInputRefs.current[lead.id] = el;
-                  }}
-                  className="hidden"
-                  onChange={(e) => handleUpscaleTo4KUpload(lead, e.target.files)}
-                />
-
                 {/* Lead Header Row */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
                   <div className="space-y-1 min-w-0">
@@ -414,56 +344,34 @@ export function MockupSubPage({
                     </div>
                   </div>
 
-                  {/* Upload Evidence & Upscale to 4K CTAs */}
+                  {/* Upload Evidence CTA */}
                   <div className="flex items-center gap-2 shrink-0 flex-wrap">
                     {isLoading ? (
                       <div className="px-3.5 py-2 rounded-xl bg-indigo-500/15 border border-indigo-500/30 text-indigo-300 text-xs font-semibold flex items-center gap-2">
                         <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                        <span>
-                          {loadingMode === 'upscale' ? 'Upscaling to 4K...' : 'Saving screenshot...'}
-                        </span>
+                        <span>Saving screenshot...</span>
                       </div>
                     ) : (
-                      <>
-                        <button
-                          type="button"
-                          disabled={remainingSlots <= 0}
-                          onClick={() => upscaleInputRefs.current[lead.id]?.click()}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                            remainingSlots > 0
-                              ? 'bg-gradient-to-r from-emerald-600 to-cyan-600 hover:from-emerald-500 hover:to-cyan-500 text-white shadow-md shadow-emerald-600/25 cursor-pointer active:scale-95'
-                              : 'bg-slate-800 text-slate-500 border border-white/5 cursor-not-allowed'
-                          }`}
-                          title={
-                            remainingSlots > 0
-                              ? 'Upscale image locally in browser to 4K (WebGL2 Catmull-Rom + CAS) and save as PNG'
-                              : 'Maximum 3 screenshots stored. Delete or replace an image to add another.'
-                          }
-                        >
-                          <span>✨ Upscale to 4K</span>
-                        </button>
-
-                        <button
-                          type="button"
-                          disabled={remainingSlots <= 0}
-                          onClick={() => uploadInputRefs.current[lead.id]?.click()}
-                          className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
-                            remainingSlots > 0
-                              ? 'bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-md shadow-indigo-600/30 cursor-pointer active:scale-95'
-                              : 'bg-slate-800 text-slate-500 border border-white/5 cursor-not-allowed'
-                          }`}
-                          title={
-                            remainingSlots > 0
-                              ? `Upload PNG or JPG screenshots (${remainingSlots} slot${remainingSlots === 1 ? '' : 's'} remaining)`
-                              : 'Maximum 3 screenshots stored. Delete or replace an image to change.'
-                          }
-                        >
-                          <Upload className="w-3.5 h-3.5" />
-                          <span>
-                            {remainingSlots > 0 ? 'Upload Evidence' : 'Locker Full (3/3)'}
-                          </span>
-                        </button>
-                      </>
+                      <button
+                        type="button"
+                        disabled={remainingSlots <= 0}
+                        onClick={() => uploadInputRefs.current[lead.id]?.click()}
+                        className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
+                          remainingSlots > 0
+                            ? 'bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 text-white shadow-md shadow-indigo-600/30 cursor-pointer active:scale-95'
+                            : 'bg-slate-800 text-slate-500 border border-white/5 cursor-not-allowed'
+                        }`}
+                        title={
+                          remainingSlots > 0
+                            ? `Upload raw PNG or JPG screenshots (${remainingSlots} slot${remainingSlots === 1 ? '' : 's'} remaining)`
+                            : 'Maximum 3 screenshots stored. Delete or replace an image to change.'
+                        }
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {remainingSlots > 0 ? 'Upload Evidence' : 'Locker Full (3/3)'}
+                        </span>
+                      </button>
                     )}
                   </div>
                 </div>
@@ -516,11 +424,6 @@ export function MockupSubPage({
                             <span className="absolute top-2 left-2 px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[10px] font-mono font-bold text-white">
                               #{idx + 1}
                             </span>
-                            {image.source === 'webgl2-4k' && (
-                              <span className="absolute top-2 right-2 px-2 py-0.5 rounded bg-emerald-600/90 border border-emerald-400/40 text-[10px] font-mono font-bold text-white">
-                                4K PNG
-                              </span>
-                            )}
                             <div className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition flex items-center justify-center">
                               <span className="px-2.5 py-1 rounded-lg bg-slate-900/90 border border-white/20 text-xs font-bold text-white flex items-center gap-1">
                                 <ZoomIn className="w-3.5 h-3.5" />
