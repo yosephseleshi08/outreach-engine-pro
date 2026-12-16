@@ -29,6 +29,7 @@ import {
   ClipboardPaste,
   Camera,
   FileDown,
+  Loader2,
 } from 'lucide-react';
 import {
   DndContext,
@@ -62,8 +63,14 @@ import {
   getLeadLockReason,
   reorderChannelLeadsWithFixedLocks,
   moveChannelLeadToNumericId,
+  loadChannelLeads,
+  saveChannelLeads,
   LeadLockReason,
 } from '../../utils/channelStorage';
+import {
+  importPitchesFromJsonText,
+  PitchImportSkippedEntry,
+} from '../../utils/pitchJsonImporter';
 import {
   archiveLeadsWithChoice,
   restoreLeadsFromBackstage,
@@ -621,6 +628,20 @@ export function LeadsSubPage({
   const [batchInputText, setBatchInputText] = useState('');
   const [batchError, setBatchError] = useState<string | null>(null);
 
+  // Bulk Pitch JSON Import State
+  const pitchJsonInputRef = useRef<HTMLInputElement | null>(null);
+  const [isImportingPitches, setIsImportingPitches] = useState(false);
+  const [pitchImportProgress, setPitchImportProgress] = useState<{
+    processed: number;
+    total: number;
+  } | null>(null);
+  const [pitchImportToast, setPitchImportToast] = useState<{
+    summaryMessage: string;
+    skippedLogs: PitchImportSkippedEntry[];
+    showDetails: boolean;
+  } | null>(null);
+  const [pitchImportError, setPitchImportError] = useState<string | null>(null);
+
   // Manual Add Lead Modal State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [manualName, setManualName] = useState('');
@@ -703,7 +724,7 @@ export function LeadsSubPage({
   // Edit Sequence Modal State (Requirement 4)
   const [editingLead, setEditingLead] = useState<ChannelLead | null>(null);
   const [evidenceModalLead, setEvidenceModalLead] = useState<ChannelLead | null>(null);
-  const [sequencePricePair, setSequencePricePair] = useState('');
+  const [d0FactText, setD0FactText] = useState('');
   const [initialDmText, setInitialDmText] = useState('');
   const [day4Text, setDay4Text] = useState('');
   const [day8Text, setDay8Text] = useState('');
@@ -741,6 +762,23 @@ export function LeadsSubPage({
     }, 5000);
     return () => clearTimeout(timer);
   }, [backstageToast]);
+
+  useEffect(() => {
+    if (!pitchImportError) return;
+    const timer = setTimeout(() => {
+      setPitchImportError(null);
+    }, 7000);
+    return () => clearTimeout(timer);
+  }, [pitchImportError]);
+
+  useEffect(() => {
+    if (!pitchImportToast || pitchImportToast.showDetails) return;
+    const duration = pitchImportToast.skippedLogs.length > 0 ? 10000 : 6000;
+    const timer = setTimeout(() => {
+      setPitchImportToast(null);
+    }, duration);
+    return () => clearTimeout(timer);
+  }, [pitchImportToast]);
 
   // Workspace-specific voice options and allowed types
   const workspaceVoiceTypes = useMemo(() => {
@@ -1108,7 +1146,7 @@ export function LeadsSubPage({
   // Open Edit Sequence Modal (starts empty unless operator has written text)
   const handleOpenEditSequence = useCallback((lead: ChannelLead) => {
     setEditingLead(lead);
-    setSequencePricePair(lead.verifiedPricePair || '');
+    setD0FactText(lead.d0_specific_fact || '');
     setInitialDmText(lead.initialDM || lead.customPitch || '');
     setDay4Text(lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '');
     setDay8Text(lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '');
@@ -1170,7 +1208,6 @@ export function LeadsSubPage({
     const trimmedDay4 = isIgLead ? '' : day4Text.trim();
     const trimmedDay8 = isIgLead ? '' : day8Text.trim();
     const trimmedDay14 = isIgLead ? '' : day14Text.trim();
-    const trimmedPricePair = !isIgLead ? sequencePricePair.trim() : '';
 
     // Instagram: single Day 0 DM only; Combined/Email: all 4 sequence steps must have content
     const isAll4Written =
@@ -1200,7 +1237,7 @@ export function LeadsSubPage({
           followup7DM: isIgLead ? l.followup7DM : trimmedDay8,
           breakupDM_Day14: isIgLead ? l.breakupDM_Day14 : trimmedDay14,
           breakupDM_Day30: isIgLead ? l.breakupDM_Day30 : trimmedDay14,
-          verifiedPricePair: !isIgLead ? (trimmedPricePair || undefined) : l.verifiedPricePair,
+          d0_specific_fact: d0FactText.trim() || undefined,
           pitchSavedAt: savedAtIso,
           isSequenceConfigured: isComplete,
         };
@@ -1753,8 +1790,84 @@ export function LeadsSubPage({
     }
   };
 
+  const handlePitchJsonFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setPitchImportError(null);
+    setPitchImportToast(null);
+    setIsImportingPitches(true);
+    setPitchImportProgress({ processed: 0, total: 0 });
+
+    try {
+      const jsonText = await file.text();
+      const combinedList =
+        channel === 'combined' ? leadsRef.current : loadChannelLeads('combined');
+      const instagramList =
+        channel === 'instagram' ? leadsRef.current : loadChannelLeads('instagram');
+
+      const result = await importPitchesFromJsonText(
+        jsonText,
+        combinedList,
+        instagramList,
+        (processed, total) => {
+          setPitchImportProgress({ processed, total });
+        }
+      );
+
+      if (!result.ok) {
+        setPitchImportError(result.error);
+        return;
+      }
+
+      if (channel === 'combined') {
+        if (result.instagramChanged) {
+          saveChannelLeads('instagram', result.updatedInstagramLeads);
+        }
+        if (result.combinedChanged) {
+          onUpdateLeads(result.updatedCombinedLeads);
+        }
+      } else if (channel === 'instagram') {
+        if (result.combinedChanged) {
+          saveChannelLeads('combined', result.updatedCombinedLeads);
+        }
+        if (result.instagramChanged) {
+          onUpdateLeads(result.updatedInstagramLeads);
+        }
+      } else {
+        if (result.combinedChanged) {
+          saveChannelLeads('combined', result.updatedCombinedLeads);
+        }
+        if (result.instagramChanged) {
+          saveChannelLeads('instagram', result.updatedInstagramLeads);
+        }
+      }
+
+      setPitchImportToast({
+        summaryMessage: result.summaryMessage,
+        skippedLogs: result.skippedLogs,
+        showDetails: false,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to read JSON file.';
+      setPitchImportError(`Failed to import pitches: ${msg}`);
+    } finally {
+      setIsImportingPitches(false);
+      setPitchImportProgress(null);
+    }
+  };
+
   return (
     <div className="space-y-6">
+      <input
+        ref={pitchJsonInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={handlePitchJsonFileChange}
+        className="hidden"
+        aria-label="Import Pitches JSON file"
+      />
       {/* Toast Alert */}
       {duplicateAlert && (
         <div
@@ -1848,6 +1961,117 @@ export function LeadsSubPage({
         </div>
       )}
 
+      {/* Bulk Pitch JSON Import Progress Banner */}
+      {isImportingPitches && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-5 right-5 z-50 max-w-md w-[calc(100vw-2.5rem)] rounded-2xl border border-indigo-500/40 bg-slate-900/95 p-4 text-xs sm:text-sm font-semibold text-indigo-100 shadow-2xl shadow-black/70 backdrop-blur-md space-y-2"
+        >
+          <div className="flex items-center gap-2.5">
+            <Loader2 className="w-4 h-4 text-indigo-400 animate-spin shrink-0" />
+            <span>
+              Importing pitches from JSON
+              {pitchImportProgress && pitchImportProgress.total > 0
+                ? ` (${pitchImportProgress.processed} / ${pitchImportProgress.total})`
+                : '...'}
+            </span>
+          </div>
+          {pitchImportProgress && pitchImportProgress.total > 0 && (
+            <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+              <div
+                className="h-full bg-indigo-500 transition-all duration-150"
+                style={{
+                  width: `${Math.min(
+                    100,
+                    Math.round((pitchImportProgress.processed / pitchImportProgress.total) * 100)
+                  )}%`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Bulk Pitch JSON Import Error Alert */}
+      {pitchImportError && (
+        <div
+          role="alert"
+          aria-live="assertive"
+          className="fixed top-5 right-5 z-50 max-w-lg w-[calc(100vw-2.5rem)] rounded-2xl border border-rose-500/50 bg-rose-950/95 p-4 text-xs sm:text-sm font-semibold text-rose-100 shadow-2xl shadow-rose-950/60 backdrop-blur-md animate-in slide-in-from-top-3 flex items-start gap-3"
+        >
+          <AlertCircle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+          <p className="flex-1 leading-snug">{pitchImportError}</p>
+          <button
+            type="button"
+            onClick={() => setPitchImportError(null)}
+            className="text-rose-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer shrink-0"
+            aria-label="Dismiss import error"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Bulk Pitch JSON Import Summary Toast */}
+      {pitchImportToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className={`fixed top-5 right-5 z-50 max-w-lg w-[calc(100vw-2.5rem)] rounded-2xl border p-4 text-xs sm:text-sm font-semibold shadow-2xl backdrop-blur-md animate-in slide-in-from-top-3 space-y-2.5 ${
+            pitchImportToast.skippedLogs.length > 0
+              ? 'border-amber-500/45 bg-slate-900/95 text-slate-100 shadow-black/75'
+              : 'border-emerald-500/50 bg-emerald-950/95 text-emerald-100 shadow-emerald-950/60'
+          }`}
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5 flex-1">
+              <CheckCircle2
+                className={`w-5 h-5 shrink-0 mt-0.5 ${
+                  pitchImportToast.skippedLogs.length > 0 ? 'text-amber-400' : 'text-emerald-400'
+                }`}
+              />
+              <div className="space-y-1">
+                <p className="leading-snug">{pitchImportToast.summaryMessage}</p>
+                {pitchImportToast.skippedLogs.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPitchImportToast((prev) =>
+                        prev ? { ...prev, showDetails: !prev.showDetails } : null
+                      )
+                    }
+                    className="text-[11px] font-mono text-amber-300 hover:text-amber-200 underline underline-offset-2 cursor-pointer"
+                  >
+                    {pitchImportToast.showDetails
+                      ? 'Hide skipped log'
+                      : `View skipped log (${pitchImportToast.skippedLogs.length})`}
+                  </button>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPitchImportToast(null)}
+              className="text-slate-400 hover:text-white p-1 rounded-lg transition-colors cursor-pointer shrink-0"
+              aria-label="Dismiss import summary"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {pitchImportToast.showDetails && pitchImportToast.skippedLogs.length > 0 && (
+            <ul className="max-h-40 overflow-y-auto rounded-xl bg-slate-950/80 border border-white/10 p-2.5 space-y-1 text-[11px] font-mono font-normal text-slate-300">
+              {pitchImportToast.skippedLogs.map((entry, idx) => (
+                <li key={`${entry.leadId}-${idx}`} className="leading-snug">
+                  • {entry.message}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* Toolbar: Closed-System Notice & Manual Add / Batch / Search Bar */}
       <div className="relative z-30 rounded-2xl border border-white/[0.08] bg-slate-900/60 p-4 sm:p-5 backdrop-blur-sm shadow-xl space-y-4">
         <div className="p-3.5 rounded-xl bg-indigo-950/30 border border-indigo-500/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs">
@@ -1860,7 +2084,7 @@ export function LeadsSubPage({
                 : 'Write and configure your 4-step sequence below.'}
             </span>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={handleOpenAddModal}
@@ -1880,6 +2104,20 @@ export function LeadsSubPage({
             >
               <Upload className="w-3.5 h-3.5" />
               <span>Batch Import</span>
+            </button>
+            <button
+              type="button"
+              disabled={isImportingPitches}
+              onClick={() => pitchJsonInputRef.current?.click()}
+              title="Bulk-import Day 0/4/8/14 pitches and D0 specific facts from a JSON file"
+              className="px-3.5 py-1.5 rounded-xl border border-purple-500/35 bg-purple-600/20 hover:bg-purple-600/35 disabled:opacity-50 text-purple-100 font-semibold transition cursor-pointer flex items-center gap-1.5 shadow-lg shadow-purple-950/30 text-xs shrink-0 active:scale-95"
+            >
+              {isImportingPitches ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-purple-300" />
+              ) : (
+                <FileCode className="w-3.5 h-3.5 text-purple-300" />
+              )}
+              <span>{isImportingPitches ? 'Importing...' : 'Import Pitches (JSON)'}</span>
             </button>
           </div>
         </div>
@@ -2418,26 +2656,22 @@ export function LeadsSubPage({
                 </span>
               </div>
 
-              {/* Verified Price Pair (Combined/Email Day 0 Evidence) */}
-              {!isIgEditing && (
-                <div className="space-y-1 p-3 rounded-xl bg-emerald-950/20 border border-emerald-500/25">
-                  <div className="flex items-center justify-between gap-2">
-                    <label className="text-xs font-mono font-bold text-emerald-300">
-                      💰 Verified Price Pair (Day 0 Evidence)
-                    </label>
-                    <span className="text-[10px] text-slate-400 font-mono">
-                      {resolveLeadSystemVersion(editingLead) === 'new' ? 'Shown on Day 0' : 'Optional Reference'}
-                    </span>
-                  </div>
-                  <input
-                    type="text"
-                    value={sequencePricePair}
-                    onChange={(e) => setSequencePricePair(e.target.value)}
-                    placeholder="e.g. $18.99 Combo / $14.50 Plate (or leave blank to fill later)"
-                    className="w-full px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-emerald-500"
-                  />
+              {/* Day 0 Specific Fact (from JSON Import or manual note) */}
+              <div className="space-y-1 p-3 rounded-xl bg-indigo-950/20 border border-indigo-500/20">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-mono font-bold text-indigo-300">
+                    Day 0 Specific Fact
+                  </label>
+                  <span className="text-[10px] text-slate-400 font-mono">Optional</span>
                 </div>
-              )}
+                <input
+                  type="text"
+                  value={d0FactText}
+                  onChange={(e) => setD0FactText(e.target.value)}
+                  placeholder="Specific menu/page observation imported from JSON or added manually..."
+                  className="w-full px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
 
               {/* Step 1: Initial DM (Day 0) */}
               <div className="space-y-1">

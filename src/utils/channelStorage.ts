@@ -22,6 +22,7 @@ interface PitchBackupEntry {
   leadAnalysis?: string;
   analysisSavedAt?: string;
   initialDM?: string;
+  d0_specific_fact?: string;
   customPitch?: string;
   stagedDmMiniPitch?: string;
   followupDM_Day4?: string;
@@ -61,7 +62,8 @@ function savePitchBackup(channel: MultiChannelType, leads: ChannelLead[]): void 
         l.prompt?.trim() ||
         l.leadAnalysis?.trim() ||
         l.pitchSavedAt ||
-        l.isSequenceConfigured
+        l.isSequenceConfigured ||
+        l.d0_specific_fact?.trim()
       ) {
         const trimmedAnalysis = l.leadAnalysis?.trim();
         const trimmedPrompt = l.prompt?.trim();
@@ -73,6 +75,7 @@ function savePitchBackup(channel: MultiChannelType, leads: ChannelLead[]): void 
             trimmedAnalysis && trimmedAnalysis !== trimmedPrompt ? l.leadAnalysis : undefined,
           analysisSavedAt: l.analysisSavedAt,
           initialDM: l.initialDM,
+          d0_specific_fact: l.d0_specific_fact,
           customPitch: l.customPitch,
           stagedDmMiniPitch: l.stagedDmMiniPitch,
           followupDM_Day4: l.followupDM_Day4,
@@ -127,7 +130,11 @@ function restoreMissingPitchesFromBackup(
           ...lead,
           ...(backup.prompt && !lead.prompt ? { prompt: backup.prompt } : {}),
           ...(backup.leadAnalysis && !lead.leadAnalysis ? { leadAnalysis: backup.leadAnalysis } : {}),
+          ...(backup.d0_specific_fact && !lead.d0_specific_fact
+            ? { d0_specific_fact: backup.d0_specific_fact }
+            : {}),
           initialDM: backup.initialDM || lead.initialDM,
+          d0_specific_fact: lead.d0_specific_fact || backup.d0_specific_fact,
           customPitch: backup.customPitch || lead.customPitch,
           stagedDmMiniPitch: backup.stagedDmMiniPitch || lead.stagedDmMiniPitch,
           followupDM_Day4: backup.followupDM_Day4 || lead.followupDM_Day4,
@@ -495,6 +502,7 @@ export async function hydrateChannelLeadsFromBackup(
                 ...(idbLead.prompt && !nextLead.prompt ? { prompt: idbLead.prompt } : {}),
                 ...(idbLead.leadAnalysis && !nextLead.leadAnalysis ? { leadAnalysis: idbLead.leadAnalysis } : {}),
                 initialDM: idbLead.initialDM || nextLead.initialDM,
+                d0_specific_fact: nextLead.d0_specific_fact || idbLead.d0_specific_fact,
                 customPitch: idbLead.customPitch || nextLead.customPitch,
                 stagedDmMiniPitch: idbLead.stagedDmMiniPitch || nextLead.stagedDmMiniPitch,
                 followupDM_Day4: idbLead.followupDM_Day4 || nextLead.followupDM_Day4,

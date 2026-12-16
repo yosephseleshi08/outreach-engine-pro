@@ -428,6 +428,7 @@ export interface ChannelLead {
   verifiedPricePair?: string; // Verified price pair for Day 0 evidence-first email leads
 
   // Sub-page B: DM Pitch & 4-Step Cadence
+  d0_specific_fact?: string;
   customPitch?: string;
   stagedDmMiniPitch?: string;
   initialDM?: string;
