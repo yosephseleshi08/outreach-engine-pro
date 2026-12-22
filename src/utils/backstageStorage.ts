@@ -5,7 +5,11 @@ import {
   saveChannelLeads,
   normalizeEmailOnlyWarmupStatus,
 } from './channelStorage';
-import { getStrictVoiceTypeForId, recalculateAllVoiceTypes } from './voiceTypeEngine';
+import {
+  getStrictVoiceTypeForId,
+  recalculateAllVoiceTypes,
+  isValidWorkspaceVoiceType,
+} from './voiceTypeEngine';
 import { buildArchivedLeadState, hasLeadSentHistory } from './leadLifecycle';
 import { appendDeletionLog } from './deletionLog';
 import { normalizeExistingLeadCadence } from './dataRepair';
@@ -222,7 +226,12 @@ export function restoreLeadsFromBackstage(
       ? { id: cleanFields.id, numericId: cleanFields.numericId }
       : getNextLeadId(targetChannel, targetList);
 
-    const resolvedVoiceType = getStrictVoiceTypeForId(assignedId.numericId, targetChannel);
+    const keepManual =
+      Boolean(cleanFields.isVoiceTypeOverridden) &&
+      isValidWorkspaceVoiceType(cleanFields.voiceType, targetChannel);
+    const resolvedVoiceType = keepManual
+      ? cleanFields.voiceType
+      : getStrictVoiceTypeForId(assignedId.numericId, targetChannel);
 
     const isPostReplyOrClosed =
       cleanFields.isCompleted ||
@@ -247,7 +256,7 @@ export function restoreLeadsFromBackstage(
       numericId: assignedId.numericId,
       channel: targetChannel,
       voiceType: resolvedVoiceType,
-      isVoiceTypeOverridden: false,
+      isVoiceTypeOverridden: keepManual,
       isArchived: false,
       lifecycle: 'active',
       cadenceStatus: preservedCadenceStatus,

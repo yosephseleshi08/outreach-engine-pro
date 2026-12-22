@@ -1,17 +1,52 @@
 import { ChannelLead, MultiChannelType, VoiceType } from '../types';
 
-export const IG_VOICE_TYPES: VoiceType[] = ['IG-1', 'IG-2', 'IG-3', 'IG-4', 'IG-5', 'IG-6'];
-export const EMAIL_VOICE_TYPES: VoiceType[] = ['Email-1', 'Email-2', 'Email-3', 'Email-4'];
+export const IG_VOICE_TYPES: VoiceType[] = [
+  'IG-1',
+  'IG-2',
+  'IG-3',
+  'IG-4',
+  'IG-5',
+  'IG-6',
+  'IG-7',
+  'IG-8',
+  'IG-9',
+  'IG-10',
+];
+export const EMAIL_VOICE_TYPES: VoiceType[] = [
+  'Email-1',
+  'Email-2',
+  'Email-3',
+  'Email-4',
+  'Email-5',
+  'Email-6',
+  'Email-7',
+  'Email-8',
+  'Email-9',
+  'Email-10',
+];
+export const DEFAULT_IG_AUTO_VOICE_TYPES: VoiceType[] = IG_VOICE_TYPES.slice(0, 6);
+export const DEFAULT_EMAIL_AUTO_VOICE_TYPES: VoiceType[] = EMAIL_VOICE_TYPES.slice(0, 4);
 export const ALL_VOICE_TYPES: VoiceType[] = [...IG_VOICE_TYPES, ...EMAIL_VOICE_TYPES];
 
 /**
- * Returns allowed voice types for a given workspace channel.
+ * Returns all allowed voice types (10 IG or 10 Email) for a given workspace channel.
  */
 export function getWorkspaceVoiceTypes(channel: MultiChannelType): VoiceType[] {
   if (channel === 'instagram') {
     return IG_VOICE_TYPES;
   }
   return EMAIL_VOICE_TYPES;
+}
+
+/**
+ * Checks whether a voice type value is valid for the given workspace channel.
+ */
+export function isValidWorkspaceVoiceType(
+  voiceType: VoiceType | null | undefined,
+  channel: MultiChannelType
+): voiceType is Exclude<VoiceType, null> {
+  if (!voiceType) return false;
+  return getWorkspaceVoiceTypes(channel).includes(voiceType);
 }
 
 /**
@@ -65,13 +100,29 @@ export function getStrictVoiceTypeForId(
   const numericId = extractLeadNumericId(leadOrId, fallbackIndex);
 
   if (channel === 'instagram') {
-    const slot = (((numericId - 1) % 6) + 6) % 6; // 0..5
-    return IG_VOICE_TYPES[slot]; // IG-1..IG-6
+    const slot = (((numericId - 1) % 6) + 6) % 6; // 0..5 (default auto-assign cycles 6 IG types)
+    return DEFAULT_IG_AUTO_VOICE_TYPES[slot]; // IG-1..IG-6
   }
 
-  // Combined / Email
+  // Combined / Email (default auto-assign cycles 4 Email types)
   const slot = (((numericId - 1) % 4) + 4) % 4; // 0..3
-  return EMAIL_VOICE_TYPES[slot]; // Email-1..Email-4
+  return DEFAULT_EMAIL_AUTO_VOICE_TYPES[slot]; // Email-1..Email-4
+}
+
+/**
+ * Resolves the effective voice type for a lead:
+ * - Respects a valid manual override (`isVoiceTypeOverridden === true`)
+ * - Otherwise falls back to the default auto-assigned ID cycle (6 IG / 4 Email)
+ */
+export function getEffectiveVoiceType(
+  lead: ChannelLead,
+  channel: MultiChannelType,
+  fallbackIndex = 0
+): VoiceType {
+  if (lead.isVoiceTypeOverridden && isValidWorkspaceVoiceType(lead.voiceType, channel)) {
+    return lead.voiceType;
+  }
+  return getStrictVoiceTypeForId(lead, channel, fallbackIndex);
 }
 
 /**
@@ -89,7 +140,7 @@ export function getRoundRobinVoiceType(
 
 /**
  * Returns user-facing label for a voice type in the current workspace.
- * Strictly returns IG-1..IG-6 for Instagram and Email-1..Email-4 for Combined/Email.
+ * Supports IG-1..IG-10 for Instagram and Email-1..Email-10 for Combined/Email.
  */
 export function getVoiceTypeDisplayLabel(
   voiceType: VoiceType | 'all' | null | undefined,
@@ -111,40 +162,31 @@ export interface WorkspaceFilterOption {
 
 /**
  * Returns the exact filter dropdown options for the given workspace.
- * Instagram: All Types, IG-1 through IG-6.
- * Combined: All Types, Email-1 through Email-4.
+ * Instagram: All Types, IG-1 through IG-10.
+ * Combined: All Types, Email-1 through Email-10.
  */
 export function getWorkspaceFilterOptions(channel: MultiChannelType): WorkspaceFilterOption[] {
-  if (channel === 'instagram') {
-    return [
-      { value: 'all', label: 'All Types' },
-      { value: 'IG-1', label: 'IG-1' },
-      { value: 'IG-2', label: 'IG-2' },
-      { value: 'IG-3', label: 'IG-3' },
-      { value: 'IG-4', label: 'IG-4' },
-      { value: 'IG-5', label: 'IG-5' },
-      { value: 'IG-6', label: 'IG-6' },
-    ];
-  }
+  const types = getWorkspaceVoiceTypes(channel).filter(
+    (vt): vt is Exclude<VoiceType, null> => vt !== null
+  );
   return [
     { value: 'all', label: 'All Types' },
-    { value: 'Email-1', label: 'Email-1' },
-    { value: 'Email-2', label: 'Email-2' },
-    { value: 'Email-3', label: 'Email-3' },
-    { value: 'Email-4', label: 'Email-4' },
+    ...types.map((vt) => ({ value: vt, label: vt })),
   ];
 }
 
 /**
- * Recalculates and assigns strict ID-based voice types for ALL leads in a channel.
- * Ensures IG-1..IG-6 (Instagram) and Email-1..Email-4 (Combined/Email) stay mathematically
- * tied to each lead's current ID number on every import or ID shift.
+ * Recalculates auto-assigned ID-based voice types (6 IG / 4 Email) for leads
+ * that have NOT been manually overridden. Manual voice type assignments are preserved.
  */
 export function recalculateAllVoiceTypes(
   leads: ChannelLead[],
   channel: MultiChannelType
 ): ChannelLead[] {
   return leads.map((lead, idx) => {
+    if (lead.isVoiceTypeOverridden && isValidWorkspaceVoiceType(lead.voiceType, channel)) {
+      return lead;
+    }
     const expectedType = getStrictVoiceTypeForId(lead, channel, idx);
     if (lead.voiceType === expectedType && !lead.isVoiceTypeOverridden) {
       return lead;
@@ -158,8 +200,8 @@ export function recalculateAllVoiceTypes(
 }
 
 /**
- * Ensures all leads have an assigned voiceType strictly tied to their ID number.
- * Manual overrides are disabled; the lead's ID strictly governs its Voice Type.
+ * Ensures all leads have a valid assigned voiceType.
+ * Preserves valid manual overrides; auto-assigns remaining leads using the 6 IG / 4 Email cycle.
  */
 export function ensureVoiceTypeAssignments(
   leads: ChannelLead[],
@@ -168,6 +210,9 @@ export function ensureVoiceTypeAssignments(
   let hasChanges = false;
 
   const updatedLeads = leads.map((lead, idx) => {
+    if (lead.isVoiceTypeOverridden && isValidWorkspaceVoiceType(lead.voiceType, channel)) {
+      return lead;
+    }
     const expectedType = getStrictVoiceTypeForId(lead, channel, idx);
     if (lead.voiceType !== expectedType || lead.isVoiceTypeOverridden) {
       hasChanges = true;
@@ -245,6 +290,38 @@ export function getVoiceTypeBadgeStyle(voiceType?: VoiceType | null): VoiceTypeB
         activeFilterClass: 'bg-rose-500 text-white font-black shadow-lg shadow-rose-500/30 border-rose-400',
         dotColor: 'bg-rose-400',
       };
+    case 'IG-7':
+      return {
+        label: 'IG-7',
+        badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        pillClass: 'bg-amber-500/20 text-amber-200 border-amber-500/40 hover:bg-amber-500/30',
+        activeFilterClass: 'bg-amber-500 text-slate-950 font-black shadow-lg shadow-amber-500/30 border-amber-400',
+        dotColor: 'bg-amber-400',
+      };
+    case 'IG-8':
+      return {
+        label: 'IG-8',
+        badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+        pillClass: 'bg-orange-500/20 text-orange-200 border-orange-500/40 hover:bg-orange-500/30',
+        activeFilterClass: 'bg-orange-500 text-slate-950 font-black shadow-lg shadow-orange-500/30 border-orange-400',
+        dotColor: 'bg-orange-400',
+      };
+    case 'IG-9':
+      return {
+        label: 'IG-9',
+        badgeClass: 'bg-lime-500/15 text-lime-300 border-lime-500/30',
+        pillClass: 'bg-lime-500/20 text-lime-200 border-lime-500/40 hover:bg-lime-500/30',
+        activeFilterClass: 'bg-lime-500 text-slate-950 font-black shadow-lg shadow-lime-500/30 border-lime-400',
+        dotColor: 'bg-lime-400',
+      };
+    case 'IG-10':
+      return {
+        label: 'IG-10',
+        badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+        pillClass: 'bg-sky-500/20 text-sky-200 border-sky-500/40 hover:bg-sky-500/30',
+        activeFilterClass: 'bg-sky-500 text-slate-950 font-black shadow-lg shadow-sky-500/30 border-sky-400',
+        dotColor: 'bg-sky-400',
+      };
     case 'Email-1':
       return {
         label: 'Email-1',
@@ -276,6 +353,54 @@ export function getVoiceTypeBadgeStyle(voiceType?: VoiceType | null): VoiceTypeB
         pillClass: 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40 hover:bg-emerald-500/30',
         activeFilterClass: 'bg-emerald-500 text-slate-950 font-black shadow-lg shadow-emerald-500/30 border-emerald-400',
         dotColor: 'bg-emerald-400',
+      };
+    case 'Email-5':
+      return {
+        label: 'Email-5',
+        badgeClass: 'bg-sky-500/15 text-sky-300 border-sky-500/30',
+        pillClass: 'bg-sky-500/20 text-sky-200 border-sky-500/40 hover:bg-sky-500/30',
+        activeFilterClass: 'bg-sky-500 text-slate-950 font-black shadow-lg shadow-sky-500/30 border-sky-400',
+        dotColor: 'bg-sky-400',
+      };
+    case 'Email-6':
+      return {
+        label: 'Email-6',
+        badgeClass: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
+        pillClass: 'bg-indigo-500/20 text-indigo-200 border-indigo-500/40 hover:bg-indigo-500/30',
+        activeFilterClass: 'bg-indigo-500 text-white font-black shadow-lg shadow-indigo-500/30 border-indigo-400',
+        dotColor: 'bg-indigo-400',
+      };
+    case 'Email-7':
+      return {
+        label: 'Email-7',
+        badgeClass: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
+        pillClass: 'bg-violet-500/20 text-violet-200 border-violet-500/40 hover:bg-violet-500/30',
+        activeFilterClass: 'bg-violet-500 text-white font-black shadow-lg shadow-violet-500/30 border-violet-400',
+        dotColor: 'bg-violet-400',
+      };
+    case 'Email-8':
+      return {
+        label: 'Email-8',
+        badgeClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
+        pillClass: 'bg-amber-500/20 text-amber-200 border-amber-500/40 hover:bg-amber-500/30',
+        activeFilterClass: 'bg-amber-500 text-slate-950 font-black shadow-lg shadow-amber-500/30 border-amber-400',
+        dotColor: 'bg-amber-400',
+      };
+    case 'Email-9':
+      return {
+        label: 'Email-9',
+        badgeClass: 'bg-orange-500/15 text-orange-300 border-orange-500/30',
+        pillClass: 'bg-orange-500/20 text-orange-200 border-orange-500/40 hover:bg-orange-500/30',
+        activeFilterClass: 'bg-orange-500 text-slate-950 font-black shadow-lg shadow-orange-500/30 border-orange-400',
+        dotColor: 'bg-orange-400',
+      };
+    case 'Email-10':
+      return {
+        label: 'Email-10',
+        badgeClass: 'bg-rose-500/15 text-rose-300 border-rose-500/30',
+        pillClass: 'bg-rose-500/20 text-rose-200 border-rose-500/40 hover:bg-rose-500/30',
+        activeFilterClass: 'bg-rose-500 text-white font-black shadow-lg shadow-rose-500/30 border-rose-400',
+        dotColor: 'bg-rose-400',
       };
     default:
       return {

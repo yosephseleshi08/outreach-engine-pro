@@ -1,6 +1,10 @@
 import { ChannelLead, EvidenceImage, MultiChannelType } from '../types';
 import { extractCleanEmail, normalizeExistingLeadCadence, normDateStr } from './dataRepair';
-import { getStrictVoiceTypeForId, ensureVoiceTypeAssignments } from './voiceTypeEngine';
+import {
+  getStrictVoiceTypeForId,
+  ensureVoiceTypeAssignments,
+  isValidWorkspaceVoiceType,
+} from './voiceTypeEngine';
 import { extractInstagramHandle } from './leadLifecycle';
 import { getLocalTodayStr, normalizeToLocalDateStr, toCleanDateStr } from './cadenceEngine';
 import {
@@ -666,12 +670,14 @@ export function resequenceLeadIds(
   const prefix = getChannelPrefix(channel);
   return leads.map((lead, index) => {
     const seq = index + 1;
+    const keepManual =
+      Boolean(lead.isVoiceTypeOverridden) && isValidWorkspaceVoiceType(lead.voiceType, channel);
     return {
       ...lead,
       numericId: seq,
       id: `${prefix}-${seq}`,
-      voiceType: getStrictVoiceTypeForId(seq, channel),
-      isVoiceTypeOverridden: false,
+      voiceType: keepManual ? lead.voiceType : getStrictVoiceTypeForId(seq, channel),
+      isVoiceTypeOverridden: keepManual,
       sortOrder: index,
     };
   });
@@ -699,10 +705,12 @@ export function removeAndResequenceActiveLeads(
   for (const lead of remaining) {
     if (isLeadPositionFixed(lead) && lead.numericId && lead.numericId > 0) {
       fixedReservedNums.add(lead.numericId);
+      const keepManual =
+        Boolean(lead.isVoiceTypeOverridden) && isValidWorkspaceVoiceType(lead.voiceType, channel);
       fixedLeads.push({
         ...lead,
-        voiceType: getStrictVoiceTypeForId(lead.numericId, channel),
-        isVoiceTypeOverridden: false,
+        voiceType: keepManual ? lead.voiceType : getStrictVoiceTypeForId(lead.numericId, channel),
+        isVoiceTypeOverridden: keepManual,
       });
     } else {
       movableLeads.push(lead);
@@ -716,12 +724,14 @@ export function removeAndResequenceActiveLeads(
     }
     const seq = nextFreeSeq;
     nextFreeSeq++;
+    const keepManual =
+      Boolean(lead.isVoiceTypeOverridden) && isValidWorkspaceVoiceType(lead.voiceType, channel);
     return {
       ...lead,
       numericId: seq,
       id: `${prefix}-${seq}`,
-      voiceType: getStrictVoiceTypeForId(seq, channel),
-      isVoiceTypeOverridden: false,
+      voiceType: keepManual ? lead.voiceType : getStrictVoiceTypeForId(seq, channel),
+      isVoiceTypeOverridden: keepManual,
     };
   });
 
@@ -875,14 +885,16 @@ export function reorderChannelLeadsWithFixedLocks(
 
   let nextMovableNum = 1;
   const reorderedLeads = merged.map((lead, idx) => {
+    const keepManual =
+      Boolean(lead.isVoiceTypeOverridden) && isValidWorkspaceVoiceType(lead.voiceType, channel);
     if (isLeadPositionFixed(lead)) {
       const fixedSeq = lead.numericId && lead.numericId > 0 ? lead.numericId : idx + 1;
       return {
         ...lead,
         numericId: fixedSeq,
         id: `${prefix}-${fixedSeq}`,
-        voiceType: getStrictVoiceTypeForId(fixedSeq, channel),
-        isVoiceTypeOverridden: false,
+        voiceType: keepManual ? lead.voiceType : getStrictVoiceTypeForId(fixedSeq, channel),
+        isVoiceTypeOverridden: keepManual,
         sortOrder: idx,
       };
     }
@@ -899,8 +911,8 @@ export function reorderChannelLeadsWithFixedLocks(
       numericId: seq,
       id: computedId,
       sortOrder: idx,
-      voiceType: getStrictVoiceTypeForId(seq, channel),
-      isVoiceTypeOverridden: false,
+      voiceType: keepManual ? lead.voiceType : getStrictVoiceTypeForId(seq, channel),
+      isVoiceTypeOverridden: keepManual,
     };
 
     if (lead.id === activeLeadId) {
@@ -1010,14 +1022,16 @@ export function moveChannelLeadToNumericId(
   let nextMovableNum = 1;
 
   const reorderedLeads = merged.map((lead, idx) => {
+    const keepManual =
+      Boolean(lead.isVoiceTypeOverridden) && isValidWorkspaceVoiceType(lead.voiceType, channel);
     if (isLeadPositionFixed(lead)) {
       const fixedSeq = lead.numericId && lead.numericId > 0 ? lead.numericId : idx + 1;
       return {
         ...lead,
         numericId: fixedSeq,
         id: `${prefix}-${fixedSeq}`,
-        voiceType: getStrictVoiceTypeForId(fixedSeq, channel),
-        isVoiceTypeOverridden: false,
+        voiceType: keepManual ? lead.voiceType : getStrictVoiceTypeForId(fixedSeq, channel),
+        isVoiceTypeOverridden: keepManual,
         sortOrder: idx,
       };
     }
@@ -1034,8 +1048,8 @@ export function moveChannelLeadToNumericId(
       numericId: seq,
       id: computedId,
       sortOrder: idx,
-      voiceType: getStrictVoiceTypeForId(seq, channel),
-      isVoiceTypeOverridden: false,
+      voiceType: keepManual ? lead.voiceType : getStrictVoiceTypeForId(seq, channel),
+      isVoiceTypeOverridden: keepManual,
     };
 
     if (lead.id === activeLeadId) {

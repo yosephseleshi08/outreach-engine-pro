@@ -96,6 +96,7 @@ import {
 import {
   getRoundRobinVoiceType,
   getStrictVoiceTypeForId,
+  getEffectiveVoiceType,
   extractLeadNumericId,
   ensureVoiceTypeAssignments,
   recalculateAllVoiceTypes,
@@ -135,6 +136,7 @@ interface SortableLeadRowProps {
   registerRowRef?: (id: string, el: HTMLTableRowElement | null) => void;
   onToggleSelect: (id: string) => void;
   onMoveToNumber: (leadId: string, targetNumber: number) => void;
+  onOpenVoicePicker: (lead: ChannelLead, anchorRect: DOMRect) => void;
   onOpenEditPrompt: (lead: ChannelLead) => void;
   onOpenEditSequence: (lead: ChannelLead) => void;
   onOpenEvidence: (lead: ChannelLead) => void;
@@ -152,6 +154,7 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   registerRowRef,
   onToggleSelect,
   onMoveToNumber,
+  onOpenVoicePicker,
   onOpenEditPrompt,
   onOpenEditSequence,
   onOpenEvidence,
@@ -404,18 +407,38 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
             {lead.name}
           </span>
 
-          {/* Strict ID-Based Voice Type Badge (Non-clickable) */}
+          {/* Manual / Auto Voice Type Badge (Click to assign 1–10 manually) */}
           {(() => {
-            const strictVoice = getStrictVoiceTypeForId(lead, channel);
+            const effectiveVoice = getEffectiveVoiceType(lead, channel);
+            const autoVoice = getStrictVoiceTypeForId(lead, channel);
+            const isManual = Boolean(lead.isVoiceTypeOverridden && effectiveVoice === lead.voiceType);
+            const displayLabel = getVoiceTypeDisplayLabel(effectiveVoice, channel);
             return (
-              <span
-                className={`inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold font-mono border shadow-sm select-none ${
-                  getVoiceTypeBadgeStyle(strictVoice).badgeClass
+              <button
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onOpenVoicePicker(lead, e.currentTarget.getBoundingClientRect());
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold font-mono border shadow-sm cursor-pointer transition hover:brightness-125 hover:ring-1 hover:ring-white/30 active:scale-95 ${
+                  getVoiceTypeBadgeStyle(effectiveVoice).badgeClass
                 }`}
-                title={`Voice Type: ${getVoiceTypeDisplayLabel(strictVoice, channel)} (Assigned strictly by ID ${lead.id})`}
+                title={
+                  isManual
+                    ? `Voice Type: ${displayLabel} (Manual override · Auto default: ${getVoiceTypeDisplayLabel(autoVoice, channel)}). Click to change.`
+                    : `Voice Type: ${displayLabel} (Auto-assigned from ID ${lead.id}). Click to assign manually.`
+                }
+                aria-label={`Change voice type for ${lead.name} (currently ${displayLabel})`}
               >
-                {getVoiceTypeDisplayLabel(strictVoice, channel)}
-              </span>
+                <span>{displayLabel}</span>
+                {isManual && (
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-current opacity-85"
+                    aria-hidden="true"
+                  />
+                )}
+              </button>
             );
           })()}
 
@@ -667,16 +690,39 @@ export function LeadsSubPage({
     cancelReason: string;
   } | null>(null);
 
-  // Voice Type Filtering States
+  // Voice Type Filtering & Manual Picker States
   const [selectedVoiceFilter, setSelectedVoiceFilter] = useState<VoiceType | 'all'>('all');
   const [isFilterDropdownOpen, setIsFilterDropdownOpen] = useState(false);
+  const [voicePickerState, setVoicePickerState] = useState<{
+    leadId: string;
+    top: number;
+    left: number;
+    openUpward: boolean;
+  } | null>(null);
 
-  // Reset filter and selection when switching between workspaces
+  // Reset filter, picker, and selection when switching between workspaces
   useEffect(() => {
     setSelectedVoiceFilter('all');
     setIsFilterDropdownOpen(false);
+    setVoicePickerState(null);
     setSelectedLeadIds(new Set());
   }, [channel]);
+
+  useEffect(() => {
+    if (!voicePickerState) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setVoicePickerState(null);
+    };
+    const handleScrollOrResize = () => setVoicePickerState(null);
+    window.addEventListener('keydown', handleKey);
+    window.addEventListener('resize', handleScrollOrResize);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('resize', handleScrollOrResize);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+    };
+  }, [voicePickerState]);
 
   useEffect(() => {
     const activeIds = new Set(leads.map((l) => l.id));
@@ -793,19 +839,20 @@ export function LeadsSubPage({
     return getVoiceTypeDisplayLabel(selectedVoiceFilter, channel);
   }, [selectedVoiceFilter, channel]);
 
-  // Compute Voice Type counts for the current workspace
+  // Compute Voice Type counts for the current workspace (respects manual overrides)
   const voiceCounts = useMemo(() => {
     const counts: Record<string, number> = { all: leads.length };
     workspaceVoiceTypes.forEach((vt) => {
       if (vt) counts[vt] = 0;
     });
     leads.forEach((l) => {
-      if (l.voiceType) {
-        counts[l.voiceType] = (counts[l.voiceType] || 0) + 1;
+      const effective = getEffectiveVoiceType(l, channel);
+      if (effective) {
+        counts[effective] = (counts[effective] || 0) + 1;
       }
     });
     return counts;
-  }, [leads, workspaceVoiceTypes]);
+  }, [leads, workspaceVoiceTypes, channel]);
 
   // Requirement 4: Always order leads by ID from least to highest (1, 2, 3...)
   const sortedLeads = useMemo(() => {
@@ -819,7 +866,7 @@ export function LeadsSubPage({
   const filteredLeads = useMemo(() => {
     let result = sortedLeads;
     if (selectedVoiceFilter !== 'all') {
-      result = result.filter((l) => l.voiceType === selectedVoiceFilter);
+      result = result.filter((l) => getEffectiveVoiceType(l, channel) === selectedVoiceFilter);
     }
     if (deferredSearchQuery.trim()) {
       const q = deferredSearchQuery.toLowerCase();
@@ -831,7 +878,7 @@ export function LeadsSubPage({
       );
     }
     return result;
-  }, [sortedLeads, selectedVoiceFilter, deferredSearchQuery]);
+  }, [sortedLeads, selectedVoiceFilter, deferredSearchQuery, channel]);
 
   // Deep-link focus: scroll to & highlight a lead navigated from the Evidence tab
   useEffect(() => {
@@ -2160,9 +2207,9 @@ export function LeadsSubPage({
                     className="fixed inset-0 z-40"
                     onClick={() => setIsFilterDropdownOpen(false)}
                   />
-                  <div className="absolute left-0 mt-2 w-52 rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl shadow-black/80 p-1.5 z-50 text-xs">
+                  <div className="absolute left-0 mt-2 w-56 max-h-80 overflow-y-auto rounded-xl border border-slate-700/80 bg-slate-900 shadow-2xl shadow-black/80 p-1.5 z-50 text-xs">
                     <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 px-2.5 py-1.5 border-b border-white/5 mb-1">
-                      {channel === 'instagram' ? 'Instagram Voice Types' : 'Email Voice Types'}
+                      {channel === 'instagram' ? 'Instagram Voice Types (1–10)' : 'Email Voice Types (1–10)'}
                     </div>
                     {workspaceFilterOptions.map((opt) => {
                       const isSelected = selectedVoiceFilter === opt.value;
@@ -2387,6 +2434,20 @@ export function LeadsSubPage({
                         registerRowRef={registerRowRef}
                         onToggleSelect={toggleSelectLead}
                         onMoveToNumber={handleMoveLeadToNumber}
+                        onOpenVoicePicker={(targetLead, rect) => {
+                          const popoverWidth = 248;
+                          const estimatedHeight = 290;
+                          const spaceBelow = window.innerHeight - rect.bottom;
+                          const openUpward = spaceBelow < estimatedHeight && rect.top > estimatedHeight;
+                          const left = Math.max(12, Math.min(rect.left, window.innerWidth - popoverWidth - 12));
+                          const top = openUpward ? rect.top - 6 : rect.bottom + 6;
+                          setVoicePickerState({
+                            leadId: targetLead.id,
+                            top,
+                            left,
+                            openUpward,
+                          });
+                        }}
                         onOpenEditPrompt={handleOpenEditPrompt}
                         onOpenEditSequence={handleOpenEditSequence}
                         onOpenEvidence={handleOpenEvidence}
@@ -3338,6 +3399,119 @@ export function LeadsSubPage({
           </div>
         </div>
       )}
+      {/* Floating Manual Voice Type Picker Popover (10 IG / 10 Email) */}
+      {voicePickerState && (() => {
+        const targetLead = leads.find((l) => l.id === voicePickerState.leadId);
+        if (!targetLead) return null;
+        const effectiveVoice = getEffectiveVoiceType(targetLead, channel);
+        const autoVoice = getStrictVoiceTypeForId(targetLead, channel);
+        const isManual = Boolean(targetLead.isVoiceTypeOverridden && effectiveVoice === targetLead.voiceType);
+
+        const applyManualVoiceType = (nextVoice: Exclude<VoiceType, null>) => {
+          const updated = leadsRef.current.map((l) =>
+            l.id === targetLead.id
+              ? {
+                  ...l,
+                  voiceType: nextVoice,
+                  isVoiceTypeOverridden: true,
+                }
+              : l
+          );
+          onUpdateLeads(updated);
+          setVoicePickerState(null);
+          setAddedToast(`Set ${targetLead.id} (${targetLead.name}) to ${nextVoice} (manual)`);
+        };
+
+        const resetToAutoVoiceType = () => {
+          const updated = leadsRef.current.map((l) =>
+            l.id === targetLead.id
+              ? {
+                  ...l,
+                  voiceType: autoVoice,
+                  isVoiceTypeOverridden: false,
+                }
+              : l
+          );
+          onUpdateLeads(updated);
+          setVoicePickerState(null);
+          setAddedToast(`Reset ${targetLead.id} (${targetLead.name}) to auto (${autoVoice})`);
+        };
+
+        return (
+          <>
+            <div
+              className="fixed inset-0 z-40"
+              onClick={() => setVoicePickerState(null)}
+            />
+            <div
+              className="fixed z-50 w-[248px] rounded-2xl border border-slate-700/80 bg-slate-900/98 backdrop-blur-md shadow-2xl shadow-black/80 p-2.5 text-xs"
+              style={{
+                left: `${voicePickerState.left}px`,
+                top: `${voicePickerState.top}px`,
+                transform: voicePickerState.openUpward ? 'translateY(-100%)' : undefined,
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-2 pb-2 mb-2 border-b border-white/10 flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Assign Voice Type
+                  </div>
+                  <div className="text-[11px] font-mono text-indigo-300 truncate">
+                    {targetLead.id} · {targetLead.name}
+                  </div>
+                </div>
+                {isManual && (
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold font-mono uppercase bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                    Manual
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5">
+                {workspaceVoiceTypes.map((vt) => {
+                  if (!vt) return null;
+                  const style = getVoiceTypeBadgeStyle(vt);
+                  const isActive = effectiveVoice === vt;
+                  return (
+                    <button
+                      key={vt}
+                      type="button"
+                      onClick={() => applyManualVoiceType(vt)}
+                      className={`px-2.5 py-1.5 rounded-lg font-mono text-[11px] font-semibold flex items-center justify-between gap-1.5 border transition cursor-pointer ${
+                        isActive
+                          ? `${style.activeFilterClass}`
+                          : 'bg-slate-950/60 border-white/[0.06] text-slate-300 hover:bg-white/10 hover:text-white hover:border-white/20'
+                      }`}
+                    >
+                      <span className="flex items-center gap-1.5">
+                        <span
+                          className={`w-2 h-2 rounded-full shrink-0 ${
+                            isActive ? 'bg-current opacity-80' : style.dotColor
+                          }`}
+                        />
+                        <span>{vt}</span>
+                      </span>
+                      {isActive && <Check className="w-3 h-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {isManual && (
+                <button
+                  type="button"
+                  onClick={resetToAutoVoiceType}
+                  className="w-full mt-2 pt-2 border-t border-white/10 px-2 py-1.5 rounded-lg text-[11px] font-medium text-slate-300 hover:text-white hover:bg-white/10 transition cursor-pointer text-center"
+                >
+                  Reset to Auto ({autoVoice})
+                </button>
+              )}
+            </div>
+          </>
+        );
+      })()}
+
       {/* Evidence Locker Viewer Modal */}
       <EvidenceViewerModal
         lead={

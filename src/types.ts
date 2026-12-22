@@ -399,10 +399,20 @@ export type VoiceType =
   | 'IG-4'
   | 'IG-5'
   | 'IG-6'
+  | 'IG-7'
+  | 'IG-8'
+  | 'IG-9'
+  | 'IG-10'
   | 'Email-1'
   | 'Email-2'
   | 'Email-3'
   | 'Email-4'
+  | 'Email-5'
+  | 'Email-6'
+  | 'Email-7'
+  | 'Email-8'
+  | 'Email-9'
+  | 'Email-10'
   | null;
 
 export interface ChannelLead {

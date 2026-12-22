@@ -1,5 +1,5 @@
 import { ChannelLead, MultiChannelType } from '../types';
-import { getStrictVoiceTypeForId } from './voiceTypeEngine';
+import { getStrictVoiceTypeForId, isValidWorkspaceVoiceType } from './voiceTypeEngine';
 import { getLeadInstagram, getLeadFacebook } from './channelStorage';
 import {
   addCadenceDays,
@@ -1366,7 +1366,11 @@ export function autoScheduleLeads(
   }
 
   return leads.map((lead, idx) => {
-    const assignedVoice = getStrictVoiceTypeForId(lead, channel, idx);
+    const keepManual =
+      Boolean(lead.isVoiceTypeOverridden) && isValidWorkspaceVoiceType(lead.voiceType, channel);
+    const assignedVoice = keepManual
+      ? lead.voiceType
+      : getStrictVoiceTypeForId(lead, channel, idx);
     const emailOnly = isEmailOnlyLead(lead);
 
     if (assignments[lead.id]) {
@@ -1381,7 +1385,7 @@ export function autoScheduleLeads(
           warmupStatus: emailOnly ? 'warmed' : (lead.warmupStatus || (lead.isWarmedUp ? 'warmed' : 'locked')),
           isWarmedUp: emailOnly ? true : lead.isWarmedUp,
           voiceType: assignedVoice,
-          isVoiceTypeOverridden: false,
+          isVoiceTypeOverridden: keepManual,
           dismissedDate: undefined,
         };
         return {
@@ -1399,7 +1403,7 @@ export function autoScheduleLeads(
         warmupStatus: emailOnly ? 'warmed' : (lead.warmupStatus || (lead.isWarmedUp ? 'warmed' : 'locked')),
         isWarmedUp: emailOnly ? true : lead.isWarmedUp,
         voiceType: assignedVoice,
-        isVoiceTypeOverridden: false,
+        isVoiceTypeOverridden: keepManual,
         dismissedDate: undefined,
       };
       return {
@@ -1413,7 +1417,7 @@ export function autoScheduleLeads(
       warmupStatus: emailOnly ? 'warmed' : lead.warmupStatus,
       isWarmedUp: emailOnly ? true : lead.isWarmedUp,
       voiceType: assignedVoice,
-      isVoiceTypeOverridden: false,
+      isVoiceTypeOverridden: keepManual,
     };
   });
 }
