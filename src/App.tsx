@@ -58,18 +58,6 @@ export default function App() {
   const [pauseModalChannel, setPauseModalChannel] = useState<PauseChannelKey | null>(null);
   const [inboxCount, setInboxCount] = useState<number>(() => loadInboxLeads().length);
 
-  // Run one-time Sales Pipeline migration & seed, diagnostic data repair, dispatch backfill, and rollover freeze
-  useState(() => {
-    runSalesPipelineMigrationAndSeed(false);
-    runDiagnosticDataRepair(false);
-    backfillDispatchLogFromLeads([
-      ...loadChannelLeads('combined'),
-      ...loadChannelLeads('instagram'),
-      ...loadBackstageLeads(),
-    ]);
-    checkAndFreezeRolloverObligations(getLocalTodayStr());
-  });
-
   // Channel Leads State (Instagram & Unified Combined Outreach)
   const [combinedLeads, setCombinedLeads] = useState<ChannelLead[]>(() =>
     loadChannelLeads('combined')
@@ -82,6 +70,40 @@ export default function App() {
   const [backstageLeads, setBackstageLeads] = useState<ChannelLead[]>(() =>
     loadBackstageLeads()
   );
+
+  const hasBootstrappedRef = React.useRef(false);
+
+  // Run one-time Sales Pipeline migration & seed, diagnostic data repair, dispatch backfill, and rollover freeze outside render
+  React.useEffect(() => {
+    if (hasBootstrappedRef.current) return;
+    hasBootstrappedRef.current = true;
+
+    const migResult = runSalesPipelineMigrationAndSeed(false);
+    const repairResult = runDiagnosticDataRepair(false);
+    const latestCombined = loadChannelLeads('combined');
+    const latestInstagram = loadChannelLeads('instagram');
+    const latestBackstage = loadBackstageLeads();
+
+    backfillDispatchLogFromLeads([
+      ...latestCombined,
+      ...latestInstagram,
+      ...latestBackstage,
+    ]);
+    checkAndFreezeRolloverObligations(getLocalTodayStr());
+
+    if (
+      migResult.migratedCount > 0 ||
+      migResult.seeded ||
+      repairResult.emailsCleaned > 0 ||
+      repairResult.invalidFlagged > 0 ||
+      repairResult.repairedNames.length > 0
+    ) {
+      setCombinedLeads(latestCombined);
+      setInstagramLeads(latestInstagram);
+      setBackstageLeads(latestBackstage);
+      setInboxCount(loadInboxLeads().length);
+    }
+  }, []);
 
   const isInternalSaveRef = React.useRef(false);
 

@@ -4,11 +4,8 @@ import {
   Instagram,
   Facebook,
   Users,
-  MessageSquare,
   Calendar,
-  Clock,
   Layers,
-  Flame,
   FileText,
 } from 'lucide-react';
 import { ChannelLead, MultiChannelType, MultiChannelSubTab } from '../../types';
@@ -20,7 +17,7 @@ import { MockupSubPage } from './MockupSubPage';
 import { LeadMarkdownExportModal } from './LeadMarkdownExportModal';
 import { getChannelLabel } from '../../utils/channelStorage';
 import { getLeadEvidenceCount } from '../../utils/evidenceStorage';
-import { getLocalTodayStr, getLocalTomorrowStr, toCleanDateStr, resolveLeadCadenceStep } from '../../utils/cadenceEngine';
+import { getLocalTodayStr, resolveLeadCadenceStep } from '../../utils/cadenceEngine';
 import { isLeadOutOfAutomatedSequence, isLeadSuppressedAcrossChannels } from '../../utils/salesPipeline';
 
 interface ChannelWorkspaceProps {

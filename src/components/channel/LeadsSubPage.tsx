@@ -80,7 +80,6 @@ import {
   getScheduleDayStyle,
   isDateToday,
   getNextAvailableScheduleDate,
-  getCadenceMessageTemplates,
   resolveLeadSystemVersion,
 } from '../../utils/cadenceEngine';
 import {
@@ -94,10 +93,8 @@ import {
   recordMidDayRemoval,
 } from '../../utils/dailyObligation';
 import {
-  getRoundRobinVoiceType,
   getStrictVoiceTypeForId,
   getEffectiveVoiceType,
-  extractLeadNumericId,
   ensureVoiceTypeAssignments,
   recalculateAllVoiceTypes,
   getVoiceTypeBadgeStyle,

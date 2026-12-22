@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   CheckCircle2,
@@ -44,16 +44,21 @@ export function LeadMarkdownExportModal({
     });
   }, [leads]);
 
+  const orderedLeadsRef = useRef(orderedLeads);
+  orderedLeadsRef.current = orderedLeads;
+  const initialSelectedIdsRef = useRef(initialSelectedIds);
+  initialSelectedIdsRef.current = initialSelectedIds;
+
   useEffect(() => {
     if (!isOpen) return;
     setSearchQuery('');
     setSeparateFiles(false);
     setExportFeedback(null);
 
-    const validIds = new Set(orderedLeads.map((l) => l.id));
-    const preselected = (initialSelectedIds || []).filter((id) => validIds.has(id));
+    const validIds = new Set(orderedLeadsRef.current.map((l) => l.id));
+    const preselected = (initialSelectedIdsRef.current || []).filter((id) => validIds.has(id));
     setSelectedIds(new Set(preselected));
-  }, [isOpen, channel, orderedLeads, initialSelectedIds]);
+  }, [isOpen, channel]);
 
   const leadMetaMap = useMemo(() => {
     const map = new Map<
