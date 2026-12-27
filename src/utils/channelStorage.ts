@@ -13,6 +13,7 @@ import {
   saveMockupImage,
   saveMockupImagesBatch,
   getMockupImage,
+  listMockupImageKeys,
   findMockupImageByImageId,
   requestPersistentStorage,
 } from './indexedDbVault';
@@ -179,13 +180,32 @@ function getEffectiveImageSrc(img: Partial<EvidenceImage> | null | undefined): s
 // In-memory cache of known full evidence images so rapid/pre-hydration saves never clobber them
 const knownImageDataByKey = new Map<string, string>();
 const knownImageDataById = new Map<string, string>();
+const persistedImageKeys = new Set<string>();
+const missingImageIds = new Set<string>();
 const idbWriteQueues = new Map<MultiChannelType, Promise<void>>();
+const hydrationStatus = new Map<MultiChannelType, 'idle' | 'loading' | 'done'>();
+
+function notifyHydrationChanged(channel: MultiChannelType): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('evidence_hydration_changed', { detail: { channel } }));
+  }
+}
+
+export function isChannelHydrating(channel?: MultiChannelType): boolean {
+  const ch: MultiChannelType =
+    channel === 'instagram' ? 'instagram' : 'combined';
+  const status = hydrationStatus.get(ch);
+  return status === 'loading';
+}
 
 function rememberEvidenceImageData(key: string, imageId: string, dataUrl: string): void {
   const clean = dataUrl.trim();
   if (!clean) return;
   if (key) knownImageDataByKey.set(key, clean);
-  if (imageId) knownImageDataById.set(imageId, clean);
+  if (imageId) {
+    knownImageDataById.set(imageId, clean);
+    missingImageIds.delete(imageId);
+  }
 }
 
 function rememberLeadEvidenceImages(channel: MultiChannelType, leads: ChannelLead[]): void {
@@ -206,7 +226,8 @@ async function resolveMissingImageSource(
   leadId: string,
   img: EvidenceImage,
   idbLeadImagesById: Map<string, EvidenceImage>,
-  idbAllImagesById: Map<string, EvidenceImage>
+  idbAllImagesById: Map<string, EvidenceImage>,
+  preloadedKeys?: string[]
 ): Promise<{ dataUrl: string; storageKey: string } | null> {
   const primaryKey = img.storageKey || getEvidenceOffloadKey(channel, leadId, img.id);
   const legacyKey = getEvidenceOffloadKey(channel, leadId, img.id);
@@ -233,6 +254,11 @@ async function resolveMissingImageSource(
     return { dataUrl: anyLeadSrc, storageKey: fromAnyLead?.storageKey || primaryKey };
   }
 
+  // Skip slow IndexedDB scans if we already confirmed this old entry has no stored bytes this session
+  if (!preloadedKeys && missingImageIds.has(img.id)) {
+    return null;
+  }
+
   // 3. Dedicated mockup_images store by permanent storageKey
   if (img.storageKey) {
     const byStoredKey = await getMockupImage(img.storageKey);
@@ -247,10 +273,13 @@ async function resolveMissingImageSource(
     return { dataUrl: byLegacyKey, storageKey: img.storageKey || legacyKey };
   }
 
-  // 5. Recovery scan by imageId suffix (recovers images orphaned by previous lead reorders/restores)
-  const recovered = await findMockupImageByImageId(img.id);
-  if (recovered) {
-    return { dataUrl: recovered.dataUrl, storageKey: recovered.key };
+  // 5. Recovery scan by imageId suffix (only when preloadedKeys are provided during startup hydration)
+  if (preloadedKeys) {
+    const recovered = await findMockupImageByImageId(img.id, preloadedKeys);
+    if (recovered) {
+      return { dataUrl: recovered.dataUrl, storageKey: recovered.key };
+    }
+    missingImageIds.add(img.id);
   }
 
   return null;
@@ -317,7 +346,7 @@ function queuePersistChannelLeadsToIdb(
 
               if (existingSrc) {
                 rememberEvidenceImageData(storageKey, img.id, existingSrc);
-                if (existingSrc.startsWith('data:')) {
+                if (existingSrc.startsWith('data:') && !persistedImageKeys.has(storageKey)) {
                   batchToSave.push({ key: storageKey, dataUrl: existingSrc });
                 }
                 return { ...img, storageKey };
@@ -332,7 +361,7 @@ function queuePersistChannelLeadsToIdb(
               );
               if (recovered) {
                 rememberEvidenceImageData(recovered.storageKey, img.id, recovered.dataUrl);
-                if (recovered.dataUrl.startsWith('data:')) {
+                if (recovered.dataUrl.startsWith('data:') && !persistedImageKeys.has(recovered.storageKey)) {
                   batchToSave.push({ key: recovered.storageKey, dataUrl: recovered.dataUrl });
                 }
                 return {
@@ -354,7 +383,12 @@ function queuePersistChannelLeadsToIdb(
       );
 
       if (batchToSave.length > 0) {
-        await saveMockupImagesBatch(batchToSave);
+        const savedOk = await saveMockupImagesBatch(batchToSave);
+        if (savedOk) {
+          for (const entry of batchToSave) {
+            persistedImageKeys.add(entry.key);
+          }
+        }
       }
       await saveChannelLeadsToIdb(channel, safeLeads);
     });
@@ -418,7 +452,11 @@ function buildQuotaSafeLocalLeads(
         const storageKey = img.storageKey || getEvidenceOffloadKey(channel, lead.id, img.id);
         if (img.dataUrl && img.dataUrl.startsWith('data:') && img.dataUrl.length > 2048) {
           rememberEvidenceImageData(storageKey, img.id, img.dataUrl);
-          void saveMockupImage(storageKey, img.dataUrl);
+          if (!persistedImageKeys.has(storageKey)) {
+            void saveMockupImage(storageKey, img.dataUrl).then((ok) => {
+              if (ok) persistedImageKeys.add(storageKey);
+            });
+          }
           return {
             ...img,
             storageKey,
@@ -657,6 +695,9 @@ export function loadChannelLeads(channel: MultiChannelType): ChannelLead[] {
 export async function hydrateChannelLeadsFromBackup(
   channel: MultiChannelType
 ): Promise<ChannelLead[] | null> {
+  hydrationStatus.set(channel, 'loading');
+  notifyHydrationChanged(channel);
+
   try {
     void requestPersistentStorage();
 
@@ -687,7 +728,35 @@ export async function hydrateChannelLeadsFromBackup(
         if (item?.id) idbMap.set(item.id, item);
       }
     }
-    const { byLeadAndImage, byImageId } = buildIdbImageIndexes(idbData?.leads);
+
+    // Check if any local lead has a missing evidence image before loading extra recovery indexes
+    const hasMissingLocalImage = localLeads.some(
+      (l) =>
+        Array.isArray(l.evidenceImages) &&
+        l.evidenceImages.some((img) => !getEffectiveImageSrc(img))
+    );
+
+    const allBackupLeads: ChannelLead[] = [...(idbData?.leads || [])];
+    let preloadedKeys: string[] | undefined;
+
+    if (hasMissingLocalImage) {
+      const fallbackChannels: MultiChannelType[] = (
+        ['combined', 'instagram', 'email', 'facebook'] as MultiChannelType[]
+      ).filter((c) => c !== channel);
+
+      const [keys, ...otherBackups] = await Promise.all([
+        listMockupImageKeys(),
+        ...fallbackChannels.map((c) => loadChannelLeadsFromIdb<ChannelLead>(c)),
+      ]);
+      preloadedKeys = keys;
+      for (const other of otherBackups) {
+        if (other?.leads) {
+          allBackupLeads.push(...other.leads);
+        }
+      }
+    }
+
+    const { byLeadAndImage, byImageId } = buildIdbImageIndexes(allBackupLeads);
 
     let changed = false;
     const repairBatch: Array<{ key: string; dataUrl: string }> = [];
@@ -752,7 +821,7 @@ export async function hydrateChannelLeadsFromBackup(
               if (existingSrc) {
                 const permanentKey = img.storageKey || getEvidenceOffloadKey(channel, nextLead.id, img.id);
                 rememberEvidenceImageData(permanentKey, img.id, existingSrc);
-                if (existingSrc.startsWith('data:')) {
+                if (existingSrc.startsWith('data:') && !persistedImageKeys.has(permanentKey)) {
                   repairBatch.push({ key: permanentKey, dataUrl: existingSrc });
                 }
                 if (!img.storageKey) {
@@ -767,12 +836,13 @@ export async function hydrateChannelLeadsFromBackup(
                 nextLead.id,
                 img,
                 leadImgMap,
-                byImageId
+                byImageId,
+                preloadedKeys
               );
               if (recovered) {
                 leadImagesChanged = true;
                 rememberEvidenceImageData(recovered.storageKey, img.id, recovered.dataUrl);
-                if (recovered.dataUrl.startsWith('data:')) {
+                if (recovered.dataUrl.startsWith('data:') && !persistedImageKeys.has(recovered.storageKey)) {
                   repairBatch.push({ key: recovered.storageKey, dataUrl: recovered.dataUrl });
                 }
                 return {
@@ -796,7 +866,12 @@ export async function hydrateChannelLeadsFromBackup(
     );
 
     if (repairBatch.length > 0) {
-      await saveMockupImagesBatch(repairBatch);
+      const savedOk = await saveMockupImagesBatch(repairBatch);
+      if (savedOk) {
+        for (const entry of repairBatch) {
+          persistedImageKeys.add(entry.key);
+        }
+      }
     }
 
     let idbDateSyncNeeded = false;
@@ -829,6 +904,9 @@ export async function hydrateChannelLeadsFromBackup(
   } catch (err) {
     console.warn(`IndexedDB hydration skipped for "${channel}":`, err);
     return null;
+  } finally {
+    hydrationStatus.set(channel, 'done');
+    notifyHydrationChanged(channel);
   }
 }
 

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   X,
   Download,
@@ -10,11 +10,12 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { ChannelLead, EvidenceImage } from '../types';
+import { isChannelHydrating } from '../utils/channelStorage';
 import {
   MAX_EVIDENCE_IMAGES,
   getEvidenceImageSrc,
   getLeadEvidenceImages,
-  getUnloadedEvidenceCount,
+  getMissingEvidenceEntries,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
@@ -38,14 +39,23 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
   const [processingMode, setProcessingMode] = useState<'idle' | 'upload'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [zoomedImage, setZoomedImage] = useState<{ image: EvidenceImage; index: number } | null>(null);
+  const [, setHydrationTick] = useState(0);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    const onHydration = () => setHydrationTick((t) => t + 1);
+    window.addEventListener('evidence_hydration_changed', onHydration);
+    return () => window.removeEventListener('evidence_hydration_changed', onHydration);
+  }, []);
 
   if (!isOpen || !lead) return null;
 
   const isProcessing = processingMode !== 'idle';
   const images = getLeadEvidenceImages(lead);
-  const unloadedCount = getUnloadedEvidenceCount(lead);
+  const missingEntries = getMissingEvidenceEntries(lead);
+  const isHydrating = isChannelHydrating(lead.channel);
+  const activeCount = images.length + missingEntries.length;
 
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -161,18 +171,70 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           onChange={(e) => handleUploadFiles(e.target.files)}
         />
 
-        {/* Unloaded / Recovering Evidence Notice */}
-        {unloadedCount > 0 && (
+        {/* Unloaded / Recovering Evidence Notice (only spins while IndexedDB is actively loading) */}
+        {missingEntries.length > 0 && isHydrating && (
           <div className="p-3 rounded-xl border border-indigo-500/40 bg-indigo-500/10 text-indigo-200 text-xs flex items-center gap-2">
             <RefreshCw className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
             <span>
-              Restoring {unloadedCount} stored screenshot{unloadedCount === 1 ? '' : 's'} from persistent vault...
+              Restoring {missingEntries.length} stored screenshot{missingEntries.length === 1 ? '' : 's'} from persistent vault...
             </span>
           </div>
         )}
 
+        {/* Missing old screenshot entries after hydration completed */}
+        {missingEntries.length > 0 && !isHydrating && (
+          <div className="space-y-2.5">
+            {missingEntries.map((entry) => (
+              <div
+                key={entry.id}
+                className="p-3.5 rounded-xl border border-amber-500/35 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/jpg,image/webp,.png,.jpg,.jpeg,.webp"
+                  ref={(el) => {
+                    replaceInputRefs.current[entry.id] = el;
+                  }}
+                  className="hidden"
+                  onChange={(e) => handleReplaceFile(entry.id, e.target.files?.[0])}
+                />
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-amber-100 truncate">
+                      {entry.fileName || 'Previous screenshot'} — missing from browser storage
+                    </p>
+                    <p className="text-[11px] text-amber-200/80 mt-0.5">
+                      This older screenshot was cleared before the permanent storage fix. Re-upload it to restore permanently, or remove the empty slot.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={isProcessing}
+                    onClick={() => replaceInputRefs.current[entry.id]?.click()}
+                    className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>Re-upload</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDelete(entry.id)}
+                    className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-200 border border-white/10 hover:border-rose-500/30 text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Remove</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Evidence Content */}
-        {images.length === 0 && unloadedCount === 0 ? (
+        {images.length === 0 && missingEntries.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/15 bg-slate-950/60 p-10 text-center space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-300 flex items-center justify-center mx-auto">
               <Camera className="w-6 h-6" />
@@ -203,6 +265,7 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
+            {images.length > 0 && (
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
               {images.map((image, idx) => {
                 const downloadName = getEvidenceDownloadFilename(lead.name, idx);
@@ -281,10 +344,11 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                 );
               })}
             </div>
+            )}
 
             {/* Footer Upload / Close */}
             <div className="flex items-center justify-between pt-2 border-t border-white/10 gap-3 flex-wrap">
-              {images.length < MAX_EVIDENCE_IMAGES ? (
+              {activeCount < MAX_EVIDENCE_IMAGES ? (
                 <div className="flex items-center gap-2 flex-wrap">
                   <button
                     type="button"
@@ -297,7 +361,7 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                     ) : (
                       <Upload className="w-3.5 h-3.5" />
                     )}
-                    <span>Upload Evidence ({images.length}/{MAX_EVIDENCE_IMAGES})</span>
+                    <span>Upload Evidence ({activeCount}/{MAX_EVIDENCE_IMAGES})</span>
                   </button>
                 </div>
               ) : (

@@ -1,6 +1,6 @@
 import { ChannelLead, EvidenceImage } from '../types';
 import { base64ToPngBlob } from './imageCompressor';
-import { requestPersistentStorage } from './indexedDbVault';
+import { requestPersistentStorage, saveMockupImage } from './indexedDbVault';
 
 export const MAX_EVIDENCE_IMAGES = 3;
 
@@ -43,10 +43,13 @@ export function getLeadEvidenceImages(lead: ChannelLead): EvidenceImage[] {
   return lead.evidenceImages.filter((img) => Boolean(getEvidenceImageSrc(img)));
 }
 
+export function getMissingEvidenceEntries(lead: ChannelLead): EvidenceImage[] {
+  if (!lead || !Array.isArray(lead.evidenceImages)) return [];
+  return lead.evidenceImages.filter((img) => Boolean(img && img.id) && !getEvidenceImageSrc(img));
+}
+
 export function getUnloadedEvidenceCount(lead: ChannelLead): number {
-  const all = getAllLeadEvidenceEntries(lead);
-  const loaded = getLeadEvidenceImages(lead);
-  return Math.max(0, all.length - loaded.length);
+  return getMissingEvidenceEntries(lead).length;
 }
 
 export function getLeadEvidenceCount(lead: ChannelLead): number {
@@ -144,9 +147,15 @@ export async function addEvidenceImagesToLead(
     try {
       const dataUrl = await processEvidenceFileToBase64(file, options.preserveResolution);
       const imageId = `ev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const storageKey = buildPermanentStorageKey(lead, imageId);
+      const persisted = await saveMockupImage(storageKey, dataUrl);
+      if (!persisted) {
+        errors.push(`Could not permanently save "${file.name}" to browser storage. Please try again.`);
+        continue;
+      }
       nextImages.push({
         id: imageId,
-        storageKey: buildPermanentStorageKey(lead, imageId),
+        storageKey,
         dataUrl,
         fileName: file.name,
         uploadedAt: new Date().toISOString(),
@@ -186,11 +195,20 @@ export async function replaceEvidenceImageOnLead(
   try {
     const dataUrl = await processEvidenceFileToBase64(file);
     const existing = getAllLeadEvidenceEntries(lead);
+    const targetImg = existing.find((img) => img.id === imageId);
+    const storageKey = targetImg?.storageKey || buildPermanentStorageKey(lead, imageId);
+    const persisted = await saveMockupImage(storageKey, dataUrl);
+    if (!persisted) {
+      return {
+        updatedLead: lead,
+        error: `Could not permanently save "${file.name}" to browser storage. Please try again.`,
+      };
+    }
     const nextImages = existing.map((img) =>
       img.id === imageId
         ? {
             ...img,
-            storageKey: img.storageKey || buildPermanentStorageKey(lead, img.id),
+            storageKey,
             dataUrl,
             fileName: file.name,
             uploadedAt: new Date().toISOString(),

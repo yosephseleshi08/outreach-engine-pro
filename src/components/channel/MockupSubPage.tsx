@@ -1,4 +1,4 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useEffect, useState, useRef, useMemo } from 'react';
 import {
   Upload,
   Camera,
@@ -13,12 +13,12 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { ChannelLead, EvidenceImage, MultiChannelType } from '../../types';
-import { getChannelLabel, getPlatformLink } from '../../utils/channelStorage';
+import { getChannelLabel, getPlatformLink, isChannelHydrating } from '../../utils/channelStorage';
 import {
   MAX_EVIDENCE_IMAGES,
   getEvidenceImageSrc,
   getLeadEvidenceImages,
-  getUnloadedEvidenceCount,
+  getMissingEvidenceEntries,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
@@ -44,6 +44,7 @@ export function MockupSubPage({
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'with_evidence' | 'missing'>('all');
+  const [, setHydrationTick] = useState(0);
   const [zoomModal, setZoomModal] = useState<{
     leadName: string;
     image: EvidenceImage;
@@ -52,6 +53,14 @@ export function MockupSubPage({
 
   const uploadInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const replaceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  useEffect(() => {
+    const onHydration = () => setHydrationTick((t) => t + 1);
+    window.addEventListener('evidence_hydration_changed', onHydration);
+    return () => window.removeEventListener('evidence_hydration_changed', onHydration);
+  }, []);
+
+  const isHydrating = isChannelHydrating(channel);
 
   const persistUpdatedLead = (updatedLead: ChannelLead) => {
     try {
@@ -265,8 +274,8 @@ export function MockupSubPage({
             const loadingMode = loadingModes[lead.id];
             const isLoading = Boolean(loadingMode);
             const images = getLeadEvidenceImages(lead);
-            const unloadedCount = getUnloadedEvidenceCount(lead);
-            const totalEntriesCount = images.length + unloadedCount;
+            const missingEntries = getMissingEvidenceEntries(lead);
+            const totalEntriesCount = images.length + missingEntries.length;
             const remainingSlots = MAX_EVIDENCE_IMAGES - totalEntriesCount;
 
             return (
@@ -380,16 +389,72 @@ export function MockupSubPage({
                 </div>
 
                 {/* Thumbnails Grid (Up to 3) */}
-                {unloadedCount > 0 && (
+                {missingEntries.length > 0 && isHydrating && (
                   <div className="p-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-200 text-xs flex items-center gap-2">
                     <RefreshCw className="w-3.5 h-3.5 text-indigo-400 shrink-0 animate-spin" />
                     <span>
-                      Restoring {unloadedCount} stored screenshot{unloadedCount === 1 ? '' : 's'} from persistent vault...
+                      Restoring {missingEntries.length} stored screenshot{missingEntries.length === 1 ? '' : 's'} from persistent vault...
                     </span>
                   </div>
                 )}
 
-                {images.length === 0 && unloadedCount === 0 ? (
+                {missingEntries.length > 0 && !isHydrating && (
+                  <div className="space-y-2">
+                    {missingEntries.map((entry) => {
+                      const replaceKey = `${lead.id}:${entry.id}`;
+                      return (
+                        <div
+                          key={entry.id}
+                          className="p-3 rounded-xl border border-amber-500/35 bg-amber-500/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5"
+                        >
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/jpg,image/webp,.png,.jpg,.jpeg,.webp"
+                            ref={(el) => {
+                              replaceInputRefs.current[replaceKey] = el;
+                            }}
+                            className="hidden"
+                            onChange={(e) =>
+                              handleReplaceEvidence(lead, entry.id, e.target.files?.[0])
+                            }
+                          />
+                          <div className="flex items-start gap-2 min-w-0">
+                            <AlertCircle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <p className="text-xs font-bold text-amber-100 truncate">
+                                {entry.fileName || 'Previous screenshot'} — missing from browser storage
+                              </p>
+                              <p className="text-[11px] text-amber-200/80 mt-0.5">
+                                Re-upload this file to store it permanently, or remove the empty slot.
+                              </p>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={isLoading}
+                              onClick={() => replaceInputRefs.current[replaceKey]?.click()}
+                              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold flex items-center gap-1 transition cursor-pointer disabled:opacity-60"
+                            >
+                              <Upload className="w-3.5 h-3.5" />
+                              <span>Re-upload</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteEvidence(lead, entry.id)}
+                              className="px-2.5 py-1.5 rounded-lg bg-white/5 hover:bg-rose-500/20 text-slate-300 hover:text-rose-200 border border-white/10 hover:border-rose-500/30 text-xs font-semibold flex items-center gap-1 transition cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {images.length === 0 && missingEntries.length === 0 ? (
                   <div
                     onClick={() => uploadInputRefs.current[lead.id]?.click()}
                     className="rounded-xl border border-dashed border-white/10 hover:border-indigo-500/40 bg-slate-950/40 hover:bg-indigo-950/10 p-5 text-center cursor-pointer transition flex flex-col sm:flex-row items-center justify-center gap-2 text-xs text-slate-400"

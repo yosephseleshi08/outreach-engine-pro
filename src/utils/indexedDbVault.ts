@@ -43,6 +43,13 @@ function openDatabase(): Promise<IDBDatabase> {
       return;
     }
 
+    const timer = setTimeout(() => {
+      if (cachedDbPromise) {
+        cachedDbPromise = null;
+        reject(new Error('IndexedDB open timed out'));
+      }
+    }, 8000);
+
     const request = window.indexedDB.open(DB_NAME, DB_VERSION);
 
     request.onupgradeneeded = (event) => {
@@ -56,6 +63,7 @@ function openDatabase(): Promise<IDBDatabase> {
     };
 
     request.onsuccess = () => {
+      clearTimeout(timer);
       const db = request.result;
       db.onversionchange = () => {
         db.close();
@@ -68,6 +76,7 @@ function openDatabase(): Promise<IDBDatabase> {
     };
 
     request.onerror = () => {
+      clearTimeout(timer);
       cachedDbPromise = null;
       reject(request.error || new Error('Failed to open IndexedDB'));
     };
@@ -165,43 +174,45 @@ export async function getMockupImage(key: string): Promise<string | null> {
   }
 }
 
-/**
- * Recovery fallback: finds an image in IndexedDB even if its lead ID or channel changed
- * (e.g. after drag-and-drop reorder, numeric ID move, delete resequencing, or Backstage restore).
- */
-export async function findMockupImageByImageId(
-  imageId: string
-): Promise<{ key: string; dataUrl: string } | null> {
-  if (!imageId) return null;
-  const suffix = `_${imageId}`;
+export async function listMockupImageKeys(): Promise<string[]> {
   try {
     const db = await openDatabase();
-    return await new Promise<{ key: string; dataUrl: string } | null>((resolve, reject) => {
+    return await new Promise<string[]>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
       const keysRequest = store.getAllKeys();
 
       keysRequest.onsuccess = () => {
         const keys = keysRequest.result || [];
-        const matchedKey = keys.find((k) => typeof k === 'string' && k.endsWith(suffix));
-        if (typeof matchedKey !== 'string') {
-          resolve(null);
-          return;
-        }
-        const getReq = store.get(matchedKey);
-        getReq.onsuccess = () => {
-          const val = getReq.result;
-          if (typeof val === 'string' && val.trim().length > 0) {
-            resolve({ key: matchedKey, dataUrl: val });
-          } else {
-            resolve(null);
-          }
-        };
-        getReq.onerror = () => resolve(null);
+        resolve(keys.filter((k): k is string => typeof k === 'string'));
       };
-
       keysRequest.onerror = () => reject(keysRequest.error);
     });
+  } catch (err) {
+    console.warn('Failed to list IndexedDB image keys:', err);
+    return [];
+  }
+}
+
+/**
+ * Recovery fallback: finds an image in IndexedDB even if its lead ID or channel changed
+ * (e.g. after drag-and-drop reorder, numeric ID move, delete resequencing, or Backstage restore).
+ */
+export async function findMockupImageByImageId(
+  imageId: string,
+  preloadedKeys?: string[]
+): Promise<{ key: string; dataUrl: string } | null> {
+  if (!imageId) return null;
+  const suffix = `_${imageId}`;
+  try {
+    const keys = preloadedKeys ?? (await listMockupImageKeys());
+    const matchedKey = keys.find((k) => k.endsWith(suffix));
+    if (!matchedKey) return null;
+    const dataUrl = await getMockupImage(matchedKey);
+    if (dataUrl) {
+      return { key: matchedKey, dataUrl };
+    }
+    return null;
   } catch (err) {
     console.warn(`Failed to scan IndexedDB for imageId "${imageId}":`, err);
     return null;
