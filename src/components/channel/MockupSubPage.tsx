@@ -18,6 +18,7 @@ import {
   MAX_EVIDENCE_IMAGES,
   getEvidenceImageSrc,
   getLeadEvidenceImages,
+  getUnloadedEvidenceCount,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
@@ -264,7 +265,9 @@ export function MockupSubPage({
             const loadingMode = loadingModes[lead.id];
             const isLoading = Boolean(loadingMode);
             const images = getLeadEvidenceImages(lead);
-            const remainingSlots = MAX_EVIDENCE_IMAGES - images.length;
+            const unloadedCount = getUnloadedEvidenceCount(lead);
+            const totalEntriesCount = images.length + unloadedCount;
+            const remainingSlots = MAX_EVIDENCE_IMAGES - totalEntriesCount;
 
             return (
               <div
@@ -377,7 +380,16 @@ export function MockupSubPage({
                 </div>
 
                 {/* Thumbnails Grid (Up to 3) */}
-                {images.length === 0 ? (
+                {unloadedCount > 0 && (
+                  <div className="p-3 rounded-xl border border-indigo-500/30 bg-indigo-500/10 text-indigo-200 text-xs flex items-center gap-2">
+                    <RefreshCw className="w-3.5 h-3.5 text-indigo-400 shrink-0 animate-spin" />
+                    <span>
+                      Restoring {unloadedCount} stored screenshot{unloadedCount === 1 ? '' : 's'} from persistent vault...
+                    </span>
+                  </div>
+                )}
+
+                {images.length === 0 && unloadedCount === 0 ? (
                   <div
                     onClick={() => uploadInputRefs.current[lead.id]?.click()}
                     className="rounded-xl border border-dashed border-white/10 hover:border-indigo-500/40 bg-slate-950/40 hover:bg-indigo-950/10 p-5 text-center cursor-pointer transition flex flex-col sm:flex-row items-center justify-center gap-2 text-xs text-slate-400"
@@ -387,7 +399,7 @@ export function MockupSubPage({
                       No mockup screenshots stored yet. Click <strong className="text-indigo-300">Upload Evidence</strong> or drop PNG/JPG files here (up to 3).
                     </span>
                   </div>
-                ) : (
+                ) : images.length === 0 ? null : (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     {images.map((image, idx) => {
                       const downloadFilename = getEvidenceDownloadFilename(lead.name, idx);

@@ -434,6 +434,13 @@ export default function App() {
                 setCombinedLeads(updatedCombined);
                 setInstagramLeads(updatedInstagram);
                 setBackstageLeads(remainingBackstage);
+                void Promise.all([
+                  hydrateChannelLeadsFromBackup('combined'),
+                  hydrateChannelLeadsFromBackup('instagram'),
+                ]).then(([hydratedC, hydratedIg]) => {
+                  if (hydratedC) setCombinedLeads(hydratedC);
+                  if (hydratedIg) setInstagramLeads(hydratedIg);
+                });
               }}
               onBackstageUpdated={(remainingBackstage) => {
                 setBackstageLeads(remainingBackstage);

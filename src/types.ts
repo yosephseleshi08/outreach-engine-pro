@@ -95,6 +95,7 @@ export interface EvidenceImage {
   dataUrl: string;
   url?: string;
   imageUrl?: string;
+  storageKey?: string;
   fileName: string;
   uploadedAt: string;
   source?: string;

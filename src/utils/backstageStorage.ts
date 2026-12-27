@@ -14,6 +14,7 @@ import { buildArchivedLeadState, hasLeadSentHistory } from './leadLifecycle';
 import { appendDeletionLog } from './deletionLog';
 import { normalizeExistingLeadCadence } from './dataRepair';
 import { invalidateHostileSuppressionCache } from './salesPipeline';
+import { saveMockupImagesBatch } from './indexedDbVault';
 
 export const BACKSTAGE_STORAGE_KEY = 'outreach_backstage_leads_v1';
 
@@ -76,14 +77,36 @@ export function loadBackstageLeads(): ChannelLead[] {
 }
 
 /**
- * Saves Backstage leads array to localStorage and notifies listeners.
+ * Saves Backstage leads array to localStorage (offloading large image bytes to IndexedDB
+ * with immutable storageKey references) and notifies listeners.
  */
 export function saveBackstageLeads(leads: ChannelLead[]): void {
   try {
-    localStorage.setItem(BACKSTAGE_STORAGE_KEY, JSON.stringify(leads));
+    const offloadBatch: Array<{ key: string; dataUrl: string }> = [];
+    const safeLeads = leads.map((lead) => {
+      if (!Array.isArray(lead.evidenceImages) || lead.evidenceImages.length === 0) {
+        return lead;
+      }
+      const ch = getNormalizedTargetChannel(lead);
+      const compactImages = lead.evidenceImages.map((img) => {
+        const storageKey = img.storageKey || `ev_offload_${ch}_${lead.id}_${img.id}`;
+        if (img.dataUrl && img.dataUrl.startsWith('data:') && img.dataUrl.length > 2048) {
+          offloadBatch.push({ key: storageKey, dataUrl: img.dataUrl });
+          return { ...img, storageKey, dataUrl: '' };
+        }
+        return { ...img, storageKey };
+      });
+      return { ...lead, evidenceImages: compactImages };
+    });
+
+    if (offloadBatch.length > 0) {
+      void saveMockupImagesBatch(offloadBatch);
+    }
+
+    localStorage.setItem(BACKSTAGE_STORAGE_KEY, JSON.stringify(safeLeads));
     invalidateHostileSuppressionCache();
     if (typeof window !== 'undefined') {
-      window.dispatchEvent(new CustomEvent('backstage_leads_changed', { detail: leads }));
+      window.dispatchEvent(new CustomEvent('backstage_leads_changed', { detail: safeLeads }));
     }
   } catch (err) {
     console.error('Failed to save Backstage leads to localStorage:', err);

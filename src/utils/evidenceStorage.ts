@@ -1,5 +1,6 @@
 import { ChannelLead, EvidenceImage } from '../types';
 import { base64ToPngBlob } from './imageCompressor';
+import { requestPersistentStorage } from './indexedDbVault';
 
 export const MAX_EVIDENCE_IMAGES = 3;
 
@@ -32,13 +33,29 @@ export function getEvidenceImageSrc(image: Partial<EvidenceImage> | null | undef
   return '';
 }
 
+export function getAllLeadEvidenceEntries(lead: ChannelLead): EvidenceImage[] {
+  if (!lead || !Array.isArray(lead.evidenceImages)) return [];
+  return lead.evidenceImages.filter((img) => Boolean(img && img.id));
+}
+
 export function getLeadEvidenceImages(lead: ChannelLead): EvidenceImage[] {
   if (!lead || !Array.isArray(lead.evidenceImages)) return [];
   return lead.evidenceImages.filter((img) => Boolean(getEvidenceImageSrc(img)));
 }
 
+export function getUnloadedEvidenceCount(lead: ChannelLead): number {
+  const all = getAllLeadEvidenceEntries(lead);
+  const loaded = getLeadEvidenceImages(lead);
+  return Math.max(0, all.length - loaded.length);
+}
+
 export function getLeadEvidenceCount(lead: ChannelLead): number {
   return getLeadEvidenceImages(lead).length;
+}
+
+function buildPermanentStorageKey(lead: ChannelLead, imageId: string): string {
+  const ch = lead.channel || 'combined';
+  return `ev_offload_${ch}_${lead.id}_${imageId}`;
 }
 
 export function getEvidenceSlug(leadName: string): string {
@@ -98,7 +115,7 @@ export async function addEvidenceImagesToLead(
   addedCount: number;
   errors: string[];
 }> {
-  const existing = getLeadEvidenceImages(lead);
+  const existing = getAllLeadEvidenceEntries(lead);
   const remainingSlots = MAX_EVIDENCE_IMAGES - existing.length;
   const errors: string[] = [];
 
@@ -126,14 +143,17 @@ export async function addEvidenceImagesToLead(
 
     try {
       const dataUrl = await processEvidenceFileToBase64(file, options.preserveResolution);
+      const imageId = `ev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       nextImages.push({
-        id: `ev-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        id: imageId,
+        storageKey: buildPermanentStorageKey(lead, imageId),
         dataUrl,
         fileName: file.name,
         uploadedAt: new Date().toISOString(),
         ...(options.source ? { source: options.source } : {}),
       });
       addedCount++;
+      void requestPersistentStorage();
     } catch (err) {
       console.error('Failed to process evidence image:', err);
       errors.push(`Could not process "${file.name}".`);
@@ -165,17 +185,19 @@ export async function replaceEvidenceImageOnLead(
 
   try {
     const dataUrl = await processEvidenceFileToBase64(file);
-    const existing = getLeadEvidenceImages(lead);
+    const existing = getAllLeadEvidenceEntries(lead);
     const nextImages = existing.map((img) =>
       img.id === imageId
         ? {
             ...img,
+            storageKey: img.storageKey || buildPermanentStorageKey(lead, img.id),
             dataUrl,
             fileName: file.name,
             uploadedAt: new Date().toISOString(),
           }
         : img
     );
+    void requestPersistentStorage();
 
     return {
       updatedLead: {
@@ -195,7 +217,7 @@ export function deleteEvidenceImageFromLead(
   lead: ChannelLead,
   imageId: string
 ): ChannelLead {
-  const existing = getLeadEvidenceImages(lead);
+  const existing = getAllLeadEvidenceEntries(lead);
   const nextImages = existing.filter((img) => img.id !== imageId);
 
   return {

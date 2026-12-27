@@ -11,7 +11,10 @@ import {
   saveChannelLeadsToIdb,
   loadChannelLeadsFromIdb,
   saveMockupImage,
+  saveMockupImagesBatch,
   getMockupImage,
+  findMockupImageByImageId,
+  requestPersistentStorage,
 } from './indexedDbVault';
 import { invalidateHostileSuppressionCache } from './salesPipeline';
 import { getLeadDay0Date, resolveLeadSystemVersion } from './dispatchLog';
@@ -167,6 +170,199 @@ function getEvidenceOffloadKey(channel: MultiChannelType, leadId: string, imageI
   return `ev_offload_${channel}_${leadId}_${imageId}`;
 }
 
+function getEffectiveImageSrc(img: Partial<EvidenceImage> | null | undefined): string {
+  if (!img) return '';
+  const src = (img.dataUrl || img.url || img.imageUrl || '').trim();
+  return src;
+}
+
+// In-memory cache of known full evidence images so rapid/pre-hydration saves never clobber them
+const knownImageDataByKey = new Map<string, string>();
+const knownImageDataById = new Map<string, string>();
+const idbWriteQueues = new Map<MultiChannelType, Promise<void>>();
+
+function rememberEvidenceImageData(key: string, imageId: string, dataUrl: string): void {
+  const clean = dataUrl.trim();
+  if (!clean) return;
+  if (key) knownImageDataByKey.set(key, clean);
+  if (imageId) knownImageDataById.set(imageId, clean);
+}
+
+function rememberLeadEvidenceImages(channel: MultiChannelType, leads: ChannelLead[]): void {
+  for (const lead of leads) {
+    if (!Array.isArray(lead.evidenceImages)) continue;
+    for (const img of lead.evidenceImages) {
+      const src = getEffectiveImageSrc(img);
+      if (src) {
+        const key = img.storageKey || getEvidenceOffloadKey(channel, lead.id, img.id);
+        rememberEvidenceImageData(key, img.id, src);
+      }
+    }
+  }
+}
+
+async function resolveMissingImageSource(
+  channel: MultiChannelType,
+  leadId: string,
+  img: EvidenceImage,
+  idbLeadImagesById: Map<string, EvidenceImage>,
+  idbAllImagesById: Map<string, EvidenceImage>
+): Promise<{ dataUrl: string; storageKey: string } | null> {
+  const primaryKey = img.storageKey || getEvidenceOffloadKey(channel, leadId, img.id);
+  const legacyKey = getEvidenceOffloadKey(channel, leadId, img.id);
+
+  // 1. In-memory cache
+  const memByKey = knownImageDataByKey.get(primaryKey) || knownImageDataByKey.get(legacyKey);
+  if (memByKey) {
+    return { dataUrl: memByKey, storageKey: primaryKey };
+  }
+  const memById = knownImageDataById.get(img.id);
+  if (memById) {
+    return { dataUrl: memById, storageKey: primaryKey };
+  }
+
+  // 2. Existing IndexedDB lead backup (exact lead match, then global imageId fallback for reordered IDs)
+  const fromSameLead = idbLeadImagesById.get(img.id);
+  const sameLeadSrc = getEffectiveImageSrc(fromSameLead);
+  if (sameLeadSrc) {
+    return { dataUrl: sameLeadSrc, storageKey: fromSameLead?.storageKey || primaryKey };
+  }
+  const fromAnyLead = idbAllImagesById.get(img.id);
+  const anyLeadSrc = getEffectiveImageSrc(fromAnyLead);
+  if (anyLeadSrc) {
+    return { dataUrl: anyLeadSrc, storageKey: fromAnyLead?.storageKey || primaryKey };
+  }
+
+  // 3. Dedicated mockup_images store by permanent storageKey
+  if (img.storageKey) {
+    const byStoredKey = await getMockupImage(img.storageKey);
+    if (byStoredKey) {
+      return { dataUrl: byStoredKey, storageKey: img.storageKey };
+    }
+  }
+
+  // 4. Dedicated mockup_images store by current channel + leadId + imageId
+  const byLegacyKey = await getMockupImage(legacyKey);
+  if (byLegacyKey) {
+    return { dataUrl: byLegacyKey, storageKey: img.storageKey || legacyKey };
+  }
+
+  // 5. Recovery scan by imageId suffix (recovers images orphaned by previous lead reorders/restores)
+  const recovered = await findMockupImageByImageId(img.id);
+  if (recovered) {
+    return { dataUrl: recovered.dataUrl, storageKey: recovered.key };
+  }
+
+  return null;
+}
+
+function buildIdbImageIndexes(idbLeads: ChannelLead[] | undefined): {
+  byLeadAndImage: Map<string, Map<string, EvidenceImage>>;
+  byImageId: Map<string, EvidenceImage>;
+} {
+  const byLeadAndImage = new Map<string, Map<string, EvidenceImage>>();
+  const byImageId = new Map<string, EvidenceImage>();
+  if (!idbLeads) return { byLeadAndImage, byImageId };
+
+  for (const l of idbLeads) {
+    if (!l?.id || !Array.isArray(l.evidenceImages)) continue;
+    const inner = new Map<string, EvidenceImage>();
+    for (const img of l.evidenceImages) {
+      if (!img?.id) continue;
+      inner.set(img.id, img);
+      if (getEffectiveImageSrc(img) && !byImageId.has(img.id)) {
+        byImageId.set(img.id, img);
+      }
+    }
+    byLeadAndImage.set(l.id, inner);
+  }
+  return { byLeadAndImage, byImageId };
+}
+
+/**
+ * Serialized, non-destructive IndexedDB mirror.
+ * Never overwrites a real stored image with an empty string `dataUrl: ''`
+ * if a save occurs before startup hydration finishes.
+ */
+function queuePersistChannelLeadsToIdb(
+  channel: MultiChannelType,
+  leadsSnapshot: ChannelLead[]
+): Promise<void> {
+  const prev = idbWriteQueues.get(channel) || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      const hasAnyEvidence = leadsSnapshot.some(
+        (l) => Array.isArray(l.evidenceImages) && l.evidenceImages.length > 0
+      );
+      if (hasAnyEvidence) {
+        void requestPersistentStorage();
+      }
+
+      const idbData = await loadChannelLeadsFromIdb<ChannelLead>(channel);
+      const { byLeadAndImage, byImageId } = buildIdbImageIndexes(idbData?.leads);
+      const batchToSave: Array<{ key: string; dataUrl: string }> = [];
+
+      const safeLeads: ChannelLead[] = await Promise.all(
+        leadsSnapshot.map(async (lead) => {
+          if (!Array.isArray(lead.evidenceImages) || lead.evidenceImages.length === 0) {
+            return lead;
+          }
+
+          const leadMap = byLeadAndImage.get(lead.id) || new Map<string, EvidenceImage>();
+          const enrichedImages = await Promise.all(
+            lead.evidenceImages.map(async (img) => {
+              const existingSrc = getEffectiveImageSrc(img);
+              const storageKey = img.storageKey || getEvidenceOffloadKey(channel, lead.id, img.id);
+
+              if (existingSrc) {
+                rememberEvidenceImageData(storageKey, img.id, existingSrc);
+                if (existingSrc.startsWith('data:')) {
+                  batchToSave.push({ key: storageKey, dataUrl: existingSrc });
+                }
+                return { ...img, storageKey };
+              }
+
+              const recovered = await resolveMissingImageSource(
+                channel,
+                lead.id,
+                img,
+                leadMap,
+                byImageId
+              );
+              if (recovered) {
+                rememberEvidenceImageData(recovered.storageKey, img.id, recovered.dataUrl);
+                if (recovered.dataUrl.startsWith('data:')) {
+                  batchToSave.push({ key: recovered.storageKey, dataUrl: recovered.dataUrl });
+                }
+                return {
+                  ...img,
+                  storageKey: recovered.storageKey,
+                  dataUrl: recovered.dataUrl,
+                };
+              }
+
+              return { ...img, storageKey };
+            })
+          );
+
+          return {
+            ...lead,
+            evidenceImages: enrichedImages,
+          };
+        })
+      );
+
+      if (batchToSave.length > 0) {
+        await saveMockupImagesBatch(batchToSave);
+      }
+      await saveChannelLeadsToIdb(channel, safeLeads);
+    });
+
+  idbWriteQueues.set(channel, next);
+  return next;
+}
+
 function stripHeavyRawDetails(raw: any): Record<string, any> | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const compact: Record<string, any> = {};
@@ -219,14 +415,20 @@ function buildQuotaSafeLocalLeads(
 
     if (Array.isArray(lead.evidenceImages) && lead.evidenceImages.length > 0) {
       const strippedImages: EvidenceImage[] = lead.evidenceImages.map((img) => {
+        const storageKey = img.storageKey || getEvidenceOffloadKey(channel, lead.id, img.id);
         if (img.dataUrl && img.dataUrl.startsWith('data:') && img.dataUrl.length > 2048) {
-          void saveMockupImage(getEvidenceOffloadKey(channel, lead.id, img.id), img.dataUrl);
+          rememberEvidenceImageData(storageKey, img.id, img.dataUrl);
+          void saveMockupImage(storageKey, img.dataUrl);
           return {
             ...img,
+            storageKey,
             dataUrl: '',
           };
         }
-        return img;
+        return {
+          ...img,
+          storageKey,
+        };
       });
       nextLead.evidenceImages = strippedImages;
     }
@@ -456,6 +658,14 @@ export async function hydrateChannelLeadsFromBackup(
   channel: MultiChannelType
 ): Promise<ChannelLead[] | null> {
   try {
+    void requestPersistentStorage();
+
+    // Ensure any pending IDB write finishes before reading so we hydrate against the latest snapshot
+    const pendingWrite = idbWriteQueues.get(channel);
+    if (pendingWrite) {
+      await pendingWrite.catch(() => {});
+    }
+
     const idbData = await loadChannelLeadsFromIdb<ChannelLead>(channel);
     const localLeads = loadChannelLeads(channel);
 
@@ -463,6 +673,7 @@ export async function hydrateChannelLeadsFromBackup(
       const restored = idbData.leads.map((l) =>
         normalizeLeadDatesOnLoad(normalizeExistingLeadCadence(l).normalizedLead)
       );
+      rememberLeadEvidenceImages(channel, restored);
       writeChannelLeadsToLocalStorage(channel, restored);
       savePitchBackup(channel, restored);
       return [...restored].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
@@ -476,8 +687,10 @@ export async function hydrateChannelLeadsFromBackup(
         if (item?.id) idbMap.set(item.id, item);
       }
     }
+    const { byLeadAndImage, byImageId } = buildIdbImageIndexes(idbData?.leads);
 
     let changed = false;
+    const repairBatch: Array<{ key: string; dataUrl: string }> = [];
     const hydrated = await Promise.all(
       localLeads.map(async (lead) => {
         let nextLead = lead;
@@ -525,36 +738,66 @@ export async function hydrateChannelLeadsFromBackup(
           }
         }
 
-        // Hydrate any offloaded evidenceImages
+        // Hydrate any offloaded or orphaned evidenceImages (even if lead was reordered/re-ID'd/restored)
         if (
           Array.isArray(nextLead.evidenceImages) &&
-          nextLead.evidenceImages.some((img) => !img.dataUrl && !img.url && !img.imageUrl)
+          nextLead.evidenceImages.length > 0
         ) {
+          const leadImgMap = byLeadAndImage.get(nextLead.id) || new Map<string, EvidenceImage>();
+          let leadImagesChanged = false;
+
           const restoredImages = await Promise.all(
             nextLead.evidenceImages.map(async (img) => {
-              if (img.dataUrl || img.url || img.imageUrl) return img;
-              const fromIdbLead = idbLead?.evidenceImages?.find(
-                (x) => x.id === img.id && (x.dataUrl || x.url || x.imageUrl)
-              );
-              const restoredSrc = fromIdbLead?.dataUrl || fromIdbLead?.url || fromIdbLead?.imageUrl;
-              if (restoredSrc) {
-                changed = true;
-                return { ...img, dataUrl: restoredSrc };
+              const existingSrc = getEffectiveImageSrc(img);
+              if (existingSrc) {
+                const permanentKey = img.storageKey || getEvidenceOffloadKey(channel, nextLead.id, img.id);
+                rememberEvidenceImageData(permanentKey, img.id, existingSrc);
+                if (existingSrc.startsWith('data:')) {
+                  repairBatch.push({ key: permanentKey, dataUrl: existingSrc });
+                }
+                if (!img.storageKey) {
+                  leadImagesChanged = true;
+                  return { ...img, storageKey: permanentKey };
+                }
+                return img;
               }
-              const fromMediaVault = await getMockupImage(getEvidenceOffloadKey(channel, nextLead.id, img.id));
-              if (fromMediaVault) {
-                changed = true;
-                return { ...img, dataUrl: fromMediaVault };
+
+              const recovered = await resolveMissingImageSource(
+                channel,
+                nextLead.id,
+                img,
+                leadImgMap,
+                byImageId
+              );
+              if (recovered) {
+                leadImagesChanged = true;
+                rememberEvidenceImageData(recovered.storageKey, img.id, recovered.dataUrl);
+                if (recovered.dataUrl.startsWith('data:')) {
+                  repairBatch.push({ key: recovered.storageKey, dataUrl: recovered.dataUrl });
+                }
+                return {
+                  ...img,
+                  storageKey: recovered.storageKey,
+                  dataUrl: recovered.dataUrl,
+                };
               }
               return img;
             })
           );
-          nextLead = { ...nextLead, evidenceImages: restoredImages };
+
+          if (leadImagesChanged) {
+            changed = true;
+            nextLead = { ...nextLead, evidenceImages: restoredImages };
+          }
         }
 
         return nextLead;
       })
     );
+
+    if (repairBatch.length > 0) {
+      await saveMockupImagesBatch(repairBatch);
+    }
 
     let idbDateSyncNeeded = false;
     if (idbData?.leads) {
@@ -573,7 +816,7 @@ export async function hydrateChannelLeadsFromBackup(
     }
 
     if (idbDateSyncNeeded && !changed) {
-      void saveChannelLeadsToIdb(channel, hydrated);
+      void queuePersistChannelLeadsToIdb(channel, hydrated);
       return null;
     }
 
@@ -581,7 +824,7 @@ export async function hydrateChannelLeadsFromBackup(
 
     savePitchBackup(channel, hydrated);
     writeChannelLeadsToLocalStorage(channel, hydrated);
-    void saveChannelLeadsToIdb(channel, hydrated);
+    void queuePersistChannelLeadsToIdb(channel, hydrated);
     return [...hydrated].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
   } catch (err) {
     console.warn(`IndexedDB hydration skipped for "${channel}":`, err);
@@ -600,8 +843,9 @@ export function saveChannelLeads(channel: MultiChannelType, leads: ChannelLead[]
       .map((l) => normalizeLeadDatesOnLoad(l));
     invalidateHostileSuppressionCache();
 
-    // 1. Always mirror full leads (including rawDetails, prompts, images) into IndexedDB first
-    void saveChannelLeadsToIdb(channel, activeOnly);
+    // 1. Always mirror full leads (including rawDetails, prompts, images) into IndexedDB via serialized non-destructive queue
+    rememberLeadEvidenceImages(channel, activeOnly);
+    void queuePersistChannelLeadsToIdb(channel, activeOnly);
 
     // 2. Persist primary localStorage copy (with progressive quota compaction if storage is tight)
     const writeRes = writeChannelLeadsToLocalStorage(channel, activeOnly);

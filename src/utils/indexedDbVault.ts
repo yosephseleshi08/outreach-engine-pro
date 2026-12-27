@@ -8,9 +8,37 @@ const DB_VERSION = 2;
 const STORE_NAME = 'mockup_images';
 const LEADS_BACKUP_STORE = 'channel_leads_backup';
 
+let cachedDbPromise: Promise<IDBDatabase> | null = null;
+let persistRequested = false;
+
+/**
+ * Requests browser persistent storage permission so Safari/iOS/Chromium
+ * won't auto-evict IndexedDB and localStorage after 7 days or under disk pressure.
+ */
+export async function requestPersistentStorage(): Promise<boolean> {
+  if (persistRequested) return true;
+  if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
+    return false;
+  }
+  persistRequested = true;
+  try {
+    const alreadyPersisted = await navigator.storage.persisted?.();
+    if (alreadyPersisted) return true;
+    return await navigator.storage.persist();
+  } catch (err) {
+    console.warn('Could not request persistent storage:', err);
+    return false;
+  }
+}
+
 function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (cachedDbPromise) {
+    return cachedDbPromise;
+  }
+
+  cachedDbPromise = new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !window.indexedDB) {
+      cachedDbPromise = null;
       reject(new Error('IndexedDB is not supported in this environment'));
       return;
     }
@@ -28,35 +56,79 @@ function openDatabase(): Promise<IDBDatabase> {
     };
 
     request.onsuccess = () => {
-      resolve(request.result);
+      const db = request.result;
+      db.onversionchange = () => {
+        db.close();
+        cachedDbPromise = null;
+      };
+      db.onclose = () => {
+        cachedDbPromise = null;
+      };
+      resolve(db);
     };
 
     request.onerror = () => {
+      cachedDbPromise = null;
       reject(request.error || new Error('Failed to open IndexedDB'));
     };
+
+    request.onblocked = () => {
+      console.warn('IndexedDB open blocked by another tab.');
+    };
   });
+
+  return cachedDbPromise;
 }
 
 /**
- * Save an image (dataURL string or Blob) to IndexedDB by key
+ * Save an image (dataURL string) to IndexedDB by key, waiting for full transaction commit.
  */
-export async function saveMockupImage(key: string, dataUrl: string): Promise<void> {
+export async function saveMockupImage(key: string, dataUrl: string): Promise<boolean> {
+  if (!key || !dataUrl || !dataUrl.trim()) return false;
   try {
     const db = await openDatabase();
-    return new Promise((resolve, reject) => {
+    return await new Promise<boolean>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const request = store.put(dataUrl, key);
+      store.put(dataUrl, key);
 
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('Transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('Transaction aborted'));
     });
   } catch (err) {
     console.error(`Failed to save mockup to IndexedDB for key "${key}":`, err);
-    // Fallback: in-memory / session fallback
-    try {
-      sessionStorage.setItem(`mockup_${key}`, dataUrl);
-    } catch (_e) {}
+    return false;
+  }
+}
+
+/**
+ * Saves multiple evidence images in a single atomic IndexedDB transaction.
+ */
+export async function saveMockupImagesBatch(
+  entries: Array<{ key: string; dataUrl: string }>
+): Promise<boolean> {
+  const validEntries = entries.filter(
+    (entry) => Boolean(entry.key) && Boolean(entry.dataUrl && entry.dataUrl.trim())
+  );
+  if (validEntries.length === 0) return true;
+
+  try {
+    const db = await openDatabase();
+    return await new Promise<boolean>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      for (const entry of validEntries) {
+        store.put(entry.dataUrl, entry.key);
+      }
+
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('Batch transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('Batch transaction aborted'));
+    });
+  } catch (err) {
+    console.error('Failed to batch-save evidence images to IndexedDB:', err);
+    return false;
   }
 }
 
@@ -64,16 +136,17 @@ export async function saveMockupImage(key: string, dataUrl: string): Promise<voi
  * Retrieve an image from IndexedDB by key
  */
 export async function getMockupImage(key: string): Promise<string | null> {
+  if (!key) return null;
   try {
     const db = await openDatabase();
-    return new Promise((resolve, reject) => {
+    return await new Promise<string | null>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
       const request = store.get(key);
 
       request.onsuccess = () => {
         const val = request.result;
-        if (typeof val === 'string') {
+        if (typeof val === 'string' && val.trim().length > 0) {
           resolve(val);
         } else {
           resolve(null);
@@ -93,18 +166,62 @@ export async function getMockupImage(key: string): Promise<string | null> {
 }
 
 /**
+ * Recovery fallback: finds an image in IndexedDB even if its lead ID or channel changed
+ * (e.g. after drag-and-drop reorder, numeric ID move, delete resequencing, or Backstage restore).
+ */
+export async function findMockupImageByImageId(
+  imageId: string
+): Promise<{ key: string; dataUrl: string } | null> {
+  if (!imageId) return null;
+  const suffix = `_${imageId}`;
+  try {
+    const db = await openDatabase();
+    return await new Promise<{ key: string; dataUrl: string } | null>((resolve, reject) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const store = tx.objectStore(STORE_NAME);
+      const keysRequest = store.getAllKeys();
+
+      keysRequest.onsuccess = () => {
+        const keys = keysRequest.result || [];
+        const matchedKey = keys.find((k) => typeof k === 'string' && k.endsWith(suffix));
+        if (typeof matchedKey !== 'string') {
+          resolve(null);
+          return;
+        }
+        const getReq = store.get(matchedKey);
+        getReq.onsuccess = () => {
+          const val = getReq.result;
+          if (typeof val === 'string' && val.trim().length > 0) {
+            resolve({ key: matchedKey, dataUrl: val });
+          } else {
+            resolve(null);
+          }
+        };
+        getReq.onerror = () => resolve(null);
+      };
+
+      keysRequest.onerror = () => reject(keysRequest.error);
+    });
+  } catch (err) {
+    console.warn(`Failed to scan IndexedDB for imageId "${imageId}":`, err);
+    return null;
+  }
+}
+
+/**
  * Delete an image from IndexedDB by key
  */
 export async function deleteMockupImage(key: string): Promise<void> {
   try {
     const db = await openDatabase();
-    return new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      const request = store.delete(key);
+      store.delete(key);
 
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
   } catch (err) {
     console.error(`Failed to delete mockup from IndexedDB for key "${key}":`, err);
@@ -124,21 +241,23 @@ export function getMockupStorageKey(channel: string, leadId: string): string {
 export async function saveChannelLeadsToIdb<T = unknown>(
   channel: string,
   leads: T[]
-): Promise<void> {
+): Promise<boolean> {
   try {
     const db = await openDatabase();
-    return new Promise((resolve, reject) => {
+    return await new Promise<boolean>((resolve, reject) => {
       const tx = db.transaction(LEADS_BACKUP_STORE, 'readwrite');
       const store = tx.objectStore(LEADS_BACKUP_STORE);
-      const request = store.put(
+      store.put(
         { updatedAt: new Date().toISOString(), leads },
         `leads_${channel}`
       );
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      tx.oncomplete = () => resolve(true);
+      tx.onerror = () => reject(tx.error || new Error('Channel backup transaction failed'));
+      tx.onabort = () => reject(tx.error || new Error('Channel backup transaction aborted'));
     });
   } catch (err) {
     console.warn(`Failed to mirror ${channel} leads to IndexedDB:`, err);
+    return false;
   }
 }
 
@@ -147,7 +266,7 @@ export async function loadChannelLeadsFromIdb<T = unknown>(
 ): Promise<{ updatedAt: string; leads: T[] } | null> {
   try {
     const db = await openDatabase();
-    return new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction(LEADS_BACKUP_STORE, 'readonly');
       const store = tx.objectStore(LEADS_BACKUP_STORE);
       const request = store.get(`leads_${channel}`);
@@ -170,15 +289,16 @@ export async function loadChannelLeadsFromIdb<T = unknown>(
 export async function saveInboxLeadsToIdb<T = unknown>(leads: T[]): Promise<void> {
   try {
     const db = await openDatabase();
-    return new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction(LEADS_BACKUP_STORE, 'readwrite');
       const store = tx.objectStore(LEADS_BACKUP_STORE);
-      const request = store.put(
+      store.put(
         { updatedAt: new Date().toISOString(), leads },
         'inbox_leads_v1'
       );
-      request.onsuccess = () => resolve();
-      request.onerror = () => reject(request.error);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+      tx.onabort = () => reject(tx.error);
     });
   } catch (err) {
     console.warn('Failed to mirror inbox leads to IndexedDB:', err);
@@ -188,7 +308,7 @@ export async function saveInboxLeadsToIdb<T = unknown>(leads: T[]): Promise<void
 export async function loadInboxLeadsFromIdb<T = unknown>(): Promise<{ updatedAt: string; leads: T[] } | null> {
   try {
     const db = await openDatabase();
-    return new Promise((resolve, reject) => {
+    return await new Promise((resolve, reject) => {
       const tx = db.transaction(LEADS_BACKUP_STORE, 'readonly');
       const store = tx.objectStore(LEADS_BACKUP_STORE);
       const request = store.get('inbox_leads_v1');
@@ -207,4 +327,3 @@ export async function loadInboxLeadsFromIdb<T = unknown>(): Promise<{ updatedAt:
     return null;
   }
 }
-

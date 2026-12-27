@@ -14,6 +14,7 @@ import {
   MAX_EVIDENCE_IMAGES,
   getEvidenceImageSrc,
   getLeadEvidenceImages,
+  getUnloadedEvidenceCount,
   getEvidenceDownloadFilename,
   addEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
@@ -44,6 +45,7 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
 
   const isProcessing = processingMode !== 'idle';
   const images = getLeadEvidenceImages(lead);
+  const unloadedCount = getUnloadedEvidenceCount(lead);
 
   const handleUploadFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -159,8 +161,18 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           onChange={(e) => handleUploadFiles(e.target.files)}
         />
 
+        {/* Unloaded / Recovering Evidence Notice */}
+        {unloadedCount > 0 && (
+          <div className="p-3 rounded-xl border border-indigo-500/40 bg-indigo-500/10 text-indigo-200 text-xs flex items-center gap-2">
+            <RefreshCw className="w-4 h-4 text-indigo-400 shrink-0 animate-spin" />
+            <span>
+              Restoring {unloadedCount} stored screenshot{unloadedCount === 1 ? '' : 's'} from persistent vault...
+            </span>
+          </div>
+        )}
+
         {/* Evidence Content */}
-        {images.length === 0 ? (
+        {images.length === 0 && unloadedCount === 0 ? (
           <div className="rounded-2xl border border-dashed border-white/15 bg-slate-950/60 p-10 text-center space-y-3">
             <div className="w-12 h-12 rounded-2xl bg-purple-500/15 border border-purple-500/30 text-purple-300 flex items-center justify-center mx-auto">
               <Camera className="w-6 h-6" />
