@@ -66,6 +66,8 @@ import {
   loadChannelLeads,
   saveChannelLeads,
   isChannelHydrating,
+  findChannelDuplicateGroups,
+  mergeChannelDuplicateIntoKept,
   LeadLockReason,
 } from '../../utils/channelStorage';
 import {
@@ -107,6 +109,7 @@ import { extractCleanEmail } from '../../utils/dataRepair';
 import { playWarningChime } from '../../utils/soundEffects';
 import { getLeadEvidenceCount, getUnloadedEvidenceCount } from '../../utils/evidenceStorage';
 import { EvidenceViewerModal } from '../EvidenceViewerModal';
+import { ChannelDuplicateFinderModal } from './ChannelDuplicateFinderModal';
 import {
   CADENCE_STATUS_LABELS,
   getHostileSuppressedMatch,
@@ -704,6 +707,9 @@ export function LeadsSubPage({
     pendingIncoming?: Partial<ChannelLead>;
   } | null>(null);
   const [addedToast, setAddedToast] = useState<string | null>(null);
+
+  // Duplicate Finder Modal State (works identically on Combined Outreach & Instagram)
+  const [isDuplicateFinderOpen, setIsDuplicateFinderOpen] = useState(false);
 
   // Archive-First Cadence Choice Modal State (for sent/active-cadence leads)
   const [pendingArchiveModal, setPendingArchiveModal] = useState<{
@@ -1613,6 +1619,174 @@ export function LeadsSubPage({
     };
   }, [channel, leads]);
 
+  // Live duplicate scan across all active leads in THIS workspace (links, emails, handles, & names)
+  const workspaceDuplicateGroups = useMemo(
+    () => findChannelDuplicateGroups(leads),
+    [leads]
+  );
+
+  const redundantDuplicateCount = useMemo(
+    () => workspaceDuplicateGroups.reduce((sum, g) => sum + (g.leads.length - 1), 0),
+    [workspaceDuplicateGroups]
+  );
+
+  // Live inline duplicate check while typing/pasting inside the Add Lead modal (Combined & Instagram)
+  const liveManualDuplicate = useMemo(() => {
+    if (!isAddModalOpen) return null;
+    const trimmedName = manualName.trim();
+    const trimmedCity = manualCity.trim();
+    const igInput = channel === 'instagram' ? manualIgLink.trim() : '';
+    const fbInput = channel !== 'instagram' ? manualFbLink.trim() : '';
+    const rawEmailInput = manualEmail.trim();
+    const cleanedEmail = rawEmailInput ? extractCleanEmail(rawEmailInput) || undefined : undefined;
+    const rawPrimaryLink = channel === 'instagram' ? igInput : fbInput || cleanedEmail || '';
+
+    const hasSignal = Boolean(
+      (trimmedName && trimmedName.length >= 3) ||
+        (igInput && igInput.length >= 3) ||
+        (fbInput && fbInput.length >= 8) ||
+        cleanedEmail
+    );
+    if (!hasSignal) return null;
+
+    const match = findNormalizedDuplicateMatches(
+      {
+        name: trimmedName || undefined,
+        city: trimmedCity || undefined,
+        link: rawPrimaryLink || undefined,
+        platformLink: rawPrimaryLink || undefined,
+        instagram: igInput || undefined,
+        facebook: fbInput || undefined,
+        email: cleanedEmail,
+      },
+      {
+        activeCombined: channel === 'combined' ? leads : undefined,
+        activeInstagram: channel === 'instagram' ? leads : undefined,
+      }
+    );
+
+    const hostile = getHostileSuppressedMatch({
+      name: trimmedName || undefined,
+      city: trimmedCity || undefined,
+      link: rawPrimaryLink || undefined,
+      platformLink: rawPrimaryLink || undefined,
+      instagram: igInput || undefined,
+      facebook: fbInput || undefined,
+      email: cleanedEmail,
+    });
+
+    if (hostile) {
+      return {
+        isHostile: true as const,
+        message: `Blocked (Hostile): "${hostile.name}" (${hostile.id}) is permanently suppressed across both channels.`,
+        match: null,
+      };
+    }
+
+    if (!match.hasMatch) return null;
+
+    return {
+      isHostile: false as const,
+      message: match.summaryReason || 'Duplicate lead detected.',
+      match,
+      incoming: {
+        email: cleanedEmail,
+        facebook: fbInput || undefined,
+        instagram: igInput || undefined,
+        city: trimmedCity || undefined,
+        prompt: manualPrompt.trim() || undefined,
+        leadAnalysis: manualPrompt.trim() || undefined,
+      },
+    };
+  }, [
+    isAddModalOpen,
+    channel,
+    manualName,
+    manualCity,
+    manualIgLink,
+    manualFbLink,
+    manualEmail,
+    manualPrompt,
+    leads,
+  ]);
+
+  const applyDuplicateMerges = useCallback(
+    (mergeSpecs: Array<{ keepLeadId: string; duplicateIds: string[] }>) => {
+      if (mergeSpecs.length === 0) return;
+
+      let workingLeads = [...leadsRef.current];
+      const allExtraLeadsToArchive: ChannelLead[] = [];
+      const allDuplicateIds = new Set<string>();
+
+      for (const spec of mergeSpecs) {
+        const kept = workingLeads.find((l) => l.id === spec.keepLeadId);
+        if (!kept) continue;
+        const extras = workingLeads.filter(
+          (l) => l.id !== spec.keepLeadId && spec.duplicateIds.includes(l.id)
+        );
+        if (extras.length === 0) continue;
+
+        const merged = mergeChannelDuplicateIntoKept(kept, extras);
+        workingLeads = workingLeads.map((l) => (l.id === kept.id ? merged : l));
+        extras.forEach((e) => {
+          allExtraLeadsToArchive.push(e);
+          allDuplicateIds.add(e.id);
+        });
+      }
+
+      if (allDuplicateIds.size === 0) return;
+
+      // Preserve history in Backstage safely without letting duplicate cadence keep firing
+      archiveLeadsWithChoice(
+        allExtraLeadsToArchive,
+        channel,
+        'cancel_cadence',
+        'Merged duplicate'
+      );
+
+      const resequenced = removeAndResequenceActiveLeads(
+        workingLeads,
+        allDuplicateIds,
+        channel
+      );
+      const recalculated = recalculateAllVoiceTypes(resequenced, channel);
+      onUpdateLeads(recalculated);
+      setSelectedLeadIds((prev) => {
+        const next = new Set(prev);
+        allDuplicateIds.forEach((id) => next.delete(id));
+        return next;
+      });
+      setAddedToast(
+        `Merged ${allDuplicateIds.size} duplicate ${
+          allDuplicateIds.size === 1 ? 'copy' : 'copies'
+        } cleanly — sent dates, links, prompts & screenshots preserved.`
+      );
+    },
+    [channel, onUpdateLeads]
+  );
+
+  const handleMergeDuplicateGroup = useCallback(
+    (keepLeadId: string, duplicateIds: string[]) => {
+      applyDuplicateMerges([{ keepLeadId, duplicateIds }]);
+    },
+    [applyDuplicateMerges]
+  );
+
+  const handleMergeAllDuplicateGroups = useCallback(
+    (preferredKeeps: Record<string, string>) => {
+      const specs = workspaceDuplicateGroups.map((g) => {
+        const keepId = preferredKeeps[g.key] || g.recommendedKeepId;
+        const validKeepId = g.leads.some((l) => l.id === keepId) ? keepId : g.leads[0].id;
+        return {
+          keepLeadId: validKeepId,
+          duplicateIds: g.leads.filter((l) => l.id !== validKeepId).map((l) => l.id),
+        };
+      });
+      applyDuplicateMerges(specs);
+    },
+    [workspaceDuplicateGroups, applyDuplicateMerges]
+  );
+
   const handleOpenAddModal = () => {
     setManualName('');
     setManualIgLink('');
@@ -2195,6 +2369,28 @@ export function LeadsSubPage({
                 <FileCode className="w-3.5 h-3.5 text-purple-300" />
               )}
               <span>{isImportingPitches ? 'Importing...' : 'Import Pitches (JSON)'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsDuplicateFinderOpen(true)}
+              title="Scan all leads in this workspace for duplicates by Facebook link, Email, Instagram handle, URL, or Business Name"
+              className={`px-3.5 py-1.5 rounded-xl border font-semibold transition cursor-pointer flex items-center gap-1.5 shadow-lg text-xs shrink-0 active:scale-95 ${
+                redundantDuplicateCount > 0
+                  ? 'border-amber-500/45 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 shadow-amber-950/30'
+                  : 'border-white/15 bg-slate-800/70 hover:bg-slate-700/80 text-slate-200 shadow-black/20'
+              }`}
+            >
+              <Search
+                className={`w-3.5 h-3.5 ${
+                  redundantDuplicateCount > 0 ? 'text-amber-300' : 'text-slate-400'
+                }`}
+              />
+              <span>Find Duplicates</span>
+              {redundantDuplicateCount > 0 && (
+                <span className="ml-0.5 px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950 font-mono font-black text-[10px] leading-none">
+                  {redundantDuplicateCount}
+                </span>
+              )}
             </button>
           </div>
         </div>
@@ -3160,6 +3356,77 @@ export function LeadsSubPage({
               </div>
             )}
 
+            {!manualError && liveManualDuplicate && (
+              <div
+                className={`p-3.5 rounded-xl border text-xs font-medium space-y-2 ${
+                  liveManualDuplicate.isHostile
+                    ? 'bg-rose-500/15 border-rose-500/40 text-rose-200'
+                    : 'bg-amber-500/15 border-amber-500/40 text-amber-100'
+                }`}
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle
+                    className={`w-4 h-4 shrink-0 mt-0.5 ${
+                      liveManualDuplicate.isHostile ? 'text-rose-400' : 'text-amber-400'
+                    }`}
+                  />
+                  <span>
+                    <strong className="font-bold">Live Duplicate Check:</strong>{' '}
+                    {liveManualDuplicate.message}
+                  </span>
+                </div>
+                {!liveManualDuplicate.isHostile &&
+                  liveManualDuplicate.match?.bestMatch &&
+                  liveManualDuplicate.incoming &&
+                  (liveManualDuplicate.match.bestMatch.isArchived ||
+                    liveManualDuplicate.match.bestMatch.channel === channel) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const best = liveManualDuplicate.match!.bestMatch!;
+                        if (best.isArchived && best.archiveUid) {
+                          const restored = restoreLeadsFromBackstage([best.archiveUid]);
+                          const targetCh = channel === 'instagram' ? 'instagram' : 'combined';
+                          const updatedList = (
+                            targetCh === 'instagram'
+                              ? restored.updatedInstagram
+                              : restored.updatedCombined
+                          ).map((l) =>
+                            l.name === best.name && l.initialSentDate === best.initialSentDate
+                              ? mergeLeadIntoExisting(l, liveManualDuplicate.incoming!)
+                              : l
+                          );
+                          onUpdateLeads(updatedList);
+                          setIsAddModalOpen(false);
+                          setManualError(null);
+                          setAddedToast(`Restored & merged "${best.name}" with sent dates preserved.`);
+                        } else {
+                          const updatedList = leads.map((l) =>
+                            l.id === best.id
+                              ? mergeLeadIntoExisting(l, liveManualDuplicate.incoming!)
+                              : l
+                          );
+                          onUpdateLeads(updatedList);
+                          setIsAddModalOpen(false);
+                          setManualError(null);
+                          setAddedToast(
+                            `Merged new contact details into ${best.id} (${best.name}) without resetting sent dates.`
+                          );
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition cursor-pointer"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5" />
+                      <span>
+                        {liveManualDuplicate.match.bestMatch.isArchived
+                          ? 'Restore & Merge Into Existing'
+                          : `Merge Into ${liveManualDuplicate.match.bestMatch.id}`}
+                      </span>
+                    </button>
+                  )}
+              </div>
+            )}
+
             <form onSubmit={handleManualAddLead} className="space-y-4">
               {/* Prospect / Business Name */}
               <div className="space-y-1.5">
@@ -3556,6 +3823,18 @@ export function LeadsSubPage({
           setEvidenceModalLead(updated);
           onUpdateLeads(leadsRef.current.map((l) => (l.id === updated.id ? updated : l)));
         }}
+      />
+
+      {/* Workspace Duplicate Lead Finder Modal (Links, Emails, Handles & Business Names) */}
+      <ChannelDuplicateFinderModal
+        isOpen={isDuplicateFinderOpen}
+        onClose={() => setIsDuplicateFinderOpen(false)}
+        channel={channel}
+        totalLeads={leads.length}
+        duplicateGroups={workspaceDuplicateGroups}
+        onMergeGroup={handleMergeDuplicateGroup}
+        onMergeAllGroups={handleMergeAllDuplicateGroups}
+        onRemoveSingleDuplicate={(duplicateId) => handleSoftDeleteLeads([duplicateId])}
       />
     </div>
   );

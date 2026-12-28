@@ -16,6 +16,8 @@ import {
   PauseChannelKey,
   resolvePauseChannel,
 } from './globalPause';
+import { extractCleanEmail } from './dataRepair';
+import { isBarePlatformDomain, isGenericPlaceholderName } from './linkLeadParser';
 
 export const PIPELINE_FREEZE_STORAGE_KEY = 'crm_pipeline_freeze_v1';
 export const COMBINED_LEADS_KEY = 'outreach_channel_leads_combined';
@@ -369,36 +371,332 @@ function getLeadLocationCity(lead: DuplicateGuardCandidate): string {
   return '';
 }
 
+const RESERVED_FB_SEGMENTS = new Set([
+  'p',
+  'groups',
+  'watch',
+  'share',
+  'profile.php',
+  'people',
+  'reel',
+  'reels',
+  'stories',
+  'events',
+  'photo.php',
+  'photo',
+  'permalink.php',
+  'mentions',
+  'reviews',
+  'followers',
+  'following',
+  'posts',
+  'community',
+  'about',
+  'home',
+  'login',
+  'help',
+  'pages',
+  'marketplace',
+  'videos',
+  'live',
+  'sharer.php',
+]);
+
 /**
- * Strict Duplicate Guard matcher:
- * 1. If both leads have an extracted Instagram handle, match ONLY on exact Instagram handle (case-insensitive).
- * 2. If an Instagram URL/handle is missing, ONLY flag as duplicate if EXACT Business Name AND EXACT Location/City match.
- * 3. No .includes(), .startsWith(), or fuzzy regex matching on business names.
+ * Normalizes a business name for exact duplicate matching (ignores case, accents,
+ * punctuation noise, and repeated spaces). Returns '' for generic placeholders.
  */
+export function normalizeNameForDuplicateCheck(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || isGenericPlaceholderName(trimmed)) return '';
+
+  const normalized = trimmed
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/['’"`]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (normalized.length < 3) return '';
+  const compact = normalized.replace(/\s+/g, '');
+  if (compact.length < 3 || isGenericPlaceholderName(normalized)) return '';
+  return normalized;
+}
+
+/**
+ * Extracts a canonical Facebook identity key from any FB URL format.
+ * Preserves profile.php?id=<id> uniquely while stripping tracking params like sk, mibextid, rdc, _rdc.
+ */
+export function extractCanonicalFacebookKey(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  let str = raw.trim();
+  if (!str) return '';
+  if (extractCleanEmail(str) || /^mailto:/i.test(str)) return '';
+
+  const lower = str.toLowerCase();
+  const isFb =
+    /(?:^|https?:\/\/)(?:[a-z0-9_-]+\.)*(?:facebook\.com|fb\.com|fb\.me)(?:\/|$|\?|#)/i.test(
+      lower
+    ) || /^profile\.php\?/i.test(lower);
+  if (!isFb) return '';
+
+  let path = lower
+    .replace(/^https?:\/\//i, '')
+    .replace(/^(?:[a-z0-9_-]+\.)*(?:facebook\.com|fb\.com|fb\.me)(?:\/|$)/i, '')
+    .replace(/^\/+/, '');
+
+  if (isBarePlatformDomain(`facebook.com/${path}`)) return '';
+
+  // profile.php?id=12345 — keep ONLY the numeric/unique id parameter
+  if (path.startsWith('profile.php') || path.includes('/profile.php')) {
+    const idMatch = path.match(/[?&]id=([0-9a-zA-Z._-]+)/i);
+    if (idMatch && idMatch[1]) {
+      return `fb:id:${idMatch[1].toLowerCase()}`;
+    }
+    return '';
+  }
+
+  // Strip query string and hash for non-profile.php Facebook URLs
+  const cleanPath = path.split(/[?#]/)[0].replace(/\/+$/, '');
+  const parts = cleanPath.split('/').filter(Boolean);
+  if (parts.length === 0) return '';
+
+  if (parts[0] === 'p' && parts.length >= 2) {
+    return `fb:p:${parts[1].toLowerCase()}`;
+  }
+  if (parts[0] === 'people' && parts.length >= 2) {
+    const idPart = parts[2] && /^[0-9]+$/.test(parts[2]) ? `:${parts[2]}` : '';
+    return `fb:people:${parts[1].toLowerCase()}${idPart}`;
+  }
+  if (parts[0] === 'pages' && parts.length >= 2) {
+    const nonCat = parts.filter((p) => p !== 'pages' && p !== 'category');
+    if (nonCat.length > 0) {
+      return `fb:pages:${nonCat[nonCat.length - 1].toLowerCase()}`;
+    }
+    return '';
+  }
+  if (parts[0] === 'groups' && parts.length >= 2) {
+    return `fb:group:${parts[1].toLowerCase()}`;
+  }
+  if (/^[0-9]{5,}$/.test(parts[0])) {
+    return `fb:id:${parts[0]}`;
+  }
+  if (RESERVED_FB_SEGMENTS.has(parts[0])) {
+    return '';
+  }
+
+  return `fb:${parts[0].toLowerCase()}`;
+}
+
+/**
+ * Normalizes a non-email, non-FB, non-IG primary URL (website, Google Maps, etc.)
+ * for exact duplicate detection.
+ */
+export function extractCanonicalPrimaryLinkKey(raw?: string | null): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (extractCleanEmail(trimmed) || /^mailto:/i.test(trimmed)) return '';
+  if (extractInstagramHandle(trimmed)) return '';
+  if (extractCanonicalFacebookKey(trimmed)) return '';
+  if (trimmed.startsWith('@')) return '';
+  if (!trimmed.includes('.') && !trimmed.includes('/')) return '';
+  if (isBarePlatformDomain(trimmed)) return '';
+
+  let norm = trimmed
+    .toLowerCase()
+    .replace(/^https?:\/\//i, '')
+    .replace(/^(?:www\.|m\.|mobile\.|web\.)/i, '')
+    .split(/[?#]/)[0]
+    .replace(/\/+$/, '');
+
+  if (!norm || isBarePlatformDomain(norm) || norm.length <= 4) return '';
+  return `url:${norm}`;
+}
+
+function getLeadFacebookKeys(lead: DuplicateGuardCandidate): Set<string> {
+  const keys = new Set<string>();
+  const candidates = [
+    lead.facebook,
+    lead.rawDetails?.facebook,
+    lead.rawDetails?.Facebook,
+    lead.rawDetails?.facebookUrl,
+    lead.rawDetails?.facebook_url,
+    lead.rawDetails?.facebookLink,
+    lead.rawDetails?.facebook_link,
+    lead.rawDetails?.fb,
+    lead.rawDetails?.socialLinks?.facebook,
+    lead.platformLink,
+    lead.link,
+    lead.profileLink,
+    lead.rawDetails?.profileLink,
+    lead.rawDetails?.link,
+    lead.rawDetails?.platformLink,
+  ];
+  for (const val of candidates) {
+    if (typeof val !== 'string' || !val.trim()) continue;
+    const key = extractCanonicalFacebookKey(val);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+function getLeadEmails(lead: DuplicateGuardCandidate): Set<string> {
+  const emails = new Set<string>();
+  const candidates = [
+    lead.email,
+    lead.rawDetails?.email,
+    lead.rawDetails?.Email,
+    lead.rawDetails?.emailAddress,
+    lead.rawDetails?.email_address,
+    lead.rawDetails?.contactEmail,
+    lead.rawDetails?.contact_email,
+    lead.rawDetails?.socialLinks?.email,
+    lead.platformLink,
+    lead.link,
+    lead.profileLink,
+    lead.rawDetails?.profileLink,
+    lead.rawDetails?.link,
+    lead.rawDetails?.platformLink,
+  ];
+  for (const val of candidates) {
+    if (typeof val !== 'string' || !val.trim()) continue;
+    const cleaned = extractCleanEmail(val);
+    if (cleaned) emails.add(cleaned.toLowerCase());
+  }
+  return emails;
+}
+
+function getLeadPrimaryLinkKeys(lead: DuplicateGuardCandidate): Set<string> {
+  const keys = new Set<string>();
+  const candidates = [
+    lead.link,
+    lead.platformLink,
+    lead.profileLink,
+    lead.rawDetails?.website,
+    lead.rawDetails?.Website,
+    lead.rawDetails?.googleMapsUrl,
+    lead.rawDetails?.profileLink,
+    lead.rawDetails?.link,
+    lead.rawDetails?.platformLink,
+  ];
+  for (const val of candidates) {
+    if (typeof val !== 'string' || !val.trim()) continue;
+    const key = extractCanonicalPrimaryLinkKey(val);
+    if (key) keys.add(key);
+  }
+  return keys;
+}
+
+export type DuplicateMatchKind =
+  | 'instagram'
+  | 'facebook'
+  | 'email'
+  | 'link'
+  | 'name_city'
+  | 'name';
+
+export interface DuplicateMatchDetail {
+  matched: boolean;
+  kind?: DuplicateMatchKind;
+  label?: string;
+}
+
+/**
+ * Unified Duplicate Guard matcher shared by Combined Outreach and Instagram:
+ * 1. Exact Instagram handle (case-insensitive)
+ * 2. Exact canonical Facebook link / profile.php?id=... (ignores tracking params & subdomains)
+ * 3. Exact cleaned Email address (case-insensitive, strips mailto:/scraper prefixes)
+ * 4. Exact normalized primary URL / website (ignores protocol, www, query/hash)
+ * 5. Exact normalized non-generic Business Name (with matching city, or when either lead lacks city)
+ */
+export function getDuplicateMatchDetail(
+  candidate: DuplicateGuardCandidate,
+  existing: DuplicateGuardCandidate
+): DuplicateMatchDetail {
+  // 1. Instagram handle
+  const candidateIg = getLeadInstagramHandle(candidate);
+  const existingIg = getLeadInstagramHandle(existing);
+  if (candidateIg && existingIg && candidateIg === existingIg) {
+    return { matched: true, kind: 'instagram', label: `@${candidateIg}` };
+  }
+
+  // 2. Facebook canonical URL / ID
+  const candidateFb = getLeadFacebookKeys(candidate);
+  if (candidateFb.size > 0) {
+    const existingFb = getLeadFacebookKeys(existing);
+    for (const key of candidateFb) {
+      if (existingFb.has(key)) {
+        return { matched: true, kind: 'facebook', label: 'matching Facebook link' };
+      }
+    }
+  }
+
+  // 3. Email address
+  const candidateEmails = getLeadEmails(candidate);
+  if (candidateEmails.size > 0) {
+    const existingEmails = getLeadEmails(existing);
+    for (const email of candidateEmails) {
+      if (existingEmails.has(email)) {
+        return { matched: true, kind: 'email', label: email };
+      }
+    }
+  }
+
+  // 4. Primary link / website / Maps URL
+  const candidateLinks = getLeadPrimaryLinkKeys(candidate);
+  if (candidateLinks.size > 0) {
+    const existingLinks = getLeadPrimaryLinkKeys(existing);
+    for (const linkKey of candidateLinks) {
+      if (existingLinks.has(linkKey)) {
+        return {
+          matched: true,
+          kind: 'link',
+          label: linkKey.replace(/^url:/, ''),
+        };
+      }
+    }
+  }
+
+  // 5. Business name (exact normalized, skipping generic placeholders)
+  const candidateName = normalizeNameForDuplicateCheck(candidate.name);
+  const existingName = normalizeNameForDuplicateCheck(existing.name);
+  if (candidateName && existingName && candidateName === existingName) {
+    const candidateCity = getLeadLocationCity(candidate);
+    const existingCity = getLeadLocationCity(existing);
+
+    if (candidateCity && existingCity) {
+      if (candidateCity === existingCity) {
+        return {
+          matched: true,
+          kind: 'name_city',
+          label: `name & city "${candidate.name?.trim() || existing.name?.trim()}"`,
+        };
+      }
+      // Explicitly different cities -> distinct locations, not a duplicate
+      return { matched: false };
+    }
+
+    // If either lead lacks a city (very common in Combined Outreach), flag exact business name match
+    return {
+      matched: true,
+      kind: 'name',
+      label: `business name "${candidate.name?.trim() || existing.name?.trim()}"`,
+    };
+  }
+
+  return { matched: false };
+}
+
 function isDuplicateByStrictGuard(
   candidate: DuplicateGuardCandidate,
   existing: DuplicateGuardCandidate
 ): boolean {
-  const candidateIg = getLeadInstagramHandle(candidate);
-  const existingIg = getLeadInstagramHandle(existing);
-
-  if (candidateIg && existingIg) {
-    return candidateIg === existingIg;
-  }
-
-  const candidateName = normalizeExactValue(candidate.name);
-  const existingName = normalizeExactValue(existing.name);
-  const candidateCity = getLeadLocationCity(candidate);
-  const existingCity = getLeadLocationCity(existing);
-
-  return Boolean(
-    candidateName &&
-      existingName &&
-      candidateName === existingName &&
-      candidateCity &&
-      existingCity &&
-      candidateCity === existingCity
-  );
+  return getDuplicateMatchDetail(candidate, existing).matched;
 }
 
 export interface DuplicateMatchResult {
@@ -407,6 +705,8 @@ export interface DuplicateMatchResult {
   backstageMatches: ChannelLead[];
   dispatchMatches: DispatchLogEntry[];
   bestMatch?: ChannelLead;
+  matchKind?: DuplicateMatchKind;
+  matchLabel?: string;
   summaryReason?: string;
 }
 
@@ -434,15 +734,28 @@ export function findNormalizedDuplicateMatches(
   const backstage =
     options?.backstageLeads ?? readStoredLeadsArray(BACKSTAGE_LEADS_KEY);
 
-  const isMatch = (lead: ChannelLead): boolean => {
-    if (options?.excludeLeadId && lead.id === options.excludeLeadId) return false;
-    return isDuplicateByStrictGuard(candidate, lead);
-  };
+  const activeDetails: Array<{ lead: ChannelLead; detail: DuplicateMatchDetail }> = [];
+  for (const lead of [...combined, ...instagram]) {
+    if (options?.excludeLeadId && lead.id === options.excludeLeadId) continue;
+    const detail = getDuplicateMatchDetail(candidate, lead);
+    if (detail.matched) {
+      activeDetails.push({ lead, detail });
+    }
+  }
 
-  const activeMatches = [...combined, ...instagram].filter(isMatch);
-  const backstageMatches = backstage.filter(isMatch);
+  const backstageDetails: Array<{ lead: ChannelLead; detail: DuplicateMatchDetail }> = [];
+  for (const lead of backstage) {
+    if (options?.excludeLeadId && lead.id === options.excludeLeadId) continue;
+    const detail = getDuplicateMatchDetail(candidate, lead);
+    if (detail.matched) {
+      backstageDetails.push({ lead, detail });
+    }
+  }
 
-  // Build lookup of known lead metadata by leadId so older dispatch entries without city/ig can still resolve accurately
+  const activeMatches = activeDetails.map((d) => d.lead);
+  const backstageMatches = backstageDetails.map((d) => d.lead);
+
+  // Build lookup of known lead metadata by leadId so older dispatch entries without city/ig/email/fb can still resolve accurately
   const leadById = new Map<string, ChannelLead>();
   for (const l of [...combined, ...instagram, ...backstage]) {
     if (l?.id) leadById.set(l.id, l);
@@ -453,8 +766,23 @@ export function findNormalizedDuplicateMatches(
     const linkedLead = leadById.get(entry.leadId);
     return isDuplicateByStrictGuard(candidate, {
       name: entry.leadName,
-      city: entry.city || linkedLead?.city || linkedLead?.rawDetails?.city || linkedLead?.rawDetails?.location,
-      instagram: entry.instagram || linkedLead?.instagram || linkedLead?.rawDetails?.instagram,
+      city:
+        entry.city ||
+        linkedLead?.city ||
+        linkedLead?.rawDetails?.city ||
+        linkedLead?.rawDetails?.location,
+      instagram:
+        entry.instagram ||
+        linkedLead?.instagram ||
+        linkedLead?.rawDetails?.instagram,
+      facebook:
+        linkedLead?.facebook ||
+        linkedLead?.rawDetails?.facebook ||
+        (entry.link && extractCanonicalFacebookKey(entry.link) ? entry.link : undefined),
+      email:
+        linkedLead?.email ||
+        linkedLead?.rawDetails?.email ||
+        (entry.link && extractCleanEmail(entry.link) ? entry.link : undefined),
       link: entry.link || linkedLead?.platformLink || linkedLead?.link,
       platformLink: entry.link || linkedLead?.platformLink || linkedLead?.link,
       rawDetails: linkedLead?.rawDetails,
@@ -467,15 +795,19 @@ export function findNormalizedDuplicateMatches(
     dispatchMatches.length > 0;
 
   let summaryReason: string | undefined;
-  const candidateIg = getLeadInstagramHandle(candidate);
-  if (activeMatches.length > 0) {
-    const m = activeMatches[0];
-    const reasonTag = candidateIg && getLeadInstagramHandle(m) === candidateIg ? `@${candidateIg}` : `${m.name}`;
-    summaryReason = `Matches active lead ${m.id} (${reasonTag}) in ${m.channel === 'instagram' ? 'Instagram' : 'Combined'}`;
-  } else if (backstageMatches.length > 0) {
-    const m = backstageMatches[0];
-    const reasonTag = candidateIg && getLeadInstagramHandle(m) === candidateIg ? `@${candidateIg}` : `${m.name}`;
-    summaryReason = `Matches archived lead ${m.id} (${reasonTag}) in Backstage`;
+  let matchKind: DuplicateMatchKind | undefined;
+  let matchLabel: string | undefined;
+  if (activeDetails.length > 0) {
+    const { lead: m, detail } = activeDetails[0];
+    matchKind = detail.kind;
+    matchLabel = detail.label;
+    const channelLabel = m.channel === 'instagram' ? 'Instagram' : 'Combined Outreach';
+    summaryReason = `Matches active lead ${m.id} (${m.name}) in ${channelLabel} by ${detail.label || m.name}`;
+  } else if (backstageDetails.length > 0) {
+    const { lead: m, detail } = backstageDetails[0];
+    matchKind = detail.kind;
+    matchLabel = detail.label;
+    summaryReason = `Matches archived lead ${m.id} (${m.name}) in Backstage by ${detail.label || m.name}`;
   } else if (dispatchMatches.length > 0) {
     const latest = dispatchMatches[dispatchMatches.length - 1];
     summaryReason = `Previously dispatched as "${latest.leadName}" (${latest.step} on ${latest.localDate})`;
@@ -487,6 +819,8 @@ export function findNormalizedDuplicateMatches(
     backstageMatches,
     dispatchMatches,
     bestMatch: activeMatches[0] || backstageMatches[0],
+    matchKind,
+    matchLabel,
     summaryReason,
   };
 }

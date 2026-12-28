@@ -5,7 +5,14 @@ import {
   ensureVoiceTypeAssignments,
   isValidWorkspaceVoiceType,
 } from './voiceTypeEngine';
-import { extractInstagramHandle } from './leadLifecycle';
+import {
+  extractInstagramHandle,
+  extractCanonicalFacebookKey,
+  extractCanonicalPrimaryLinkKey,
+  getDuplicateMatchDetail,
+  DuplicateMatchKind,
+} from './leadLifecycle';
+import { isBarePlatformDomain } from './linkLeadParser';
 import { getLocalTodayStr, normalizeToLocalDateStr, toCleanDateStr } from './cadenceEngine';
 import {
   saveChannelLeadsToIdb,
@@ -1715,30 +1722,71 @@ export function normalizeUrlForDuplicateCheck(
  */
 export function areLinksEquivalent(linkA: string, linkB: string): boolean {
   if (!linkA || !linkB) return false;
+  const trimmedA = linkA.trim();
+  const trimmedB = linkB.trim();
+  if (!trimmedA || !trimmedB) return false;
 
-  const igA = extractInstagramHandle(linkA);
-  const igB = extractInstagramHandle(linkB);
+  // 1. Clean Email equality (case-insensitive, ignores mailto:/scraper prefixes)
+  const emailA = extractCleanEmail(trimmedA);
+  const emailB = extractCleanEmail(trimmedB);
+  if (emailA || emailB) {
+    return Boolean(emailA && emailB && emailA === emailB);
+  }
+
+  // 2. Canonical Facebook equality (preserves profile.php?id=... uniquely)
+  const fbA = extractCanonicalFacebookKey(trimmedA);
+  const fbB = extractCanonicalFacebookKey(trimmedB);
+  if (fbA && fbB) {
+    return fbA === fbB;
+  }
+
+  // 3. Instagram handle equality
+  const igA = extractInstagramHandle(trimmedA);
+  const igB = extractInstagramHandle(trimmedB);
   if (igA && igB) {
     return igA === igB;
   }
 
-  const normA = normalizeUrlForDuplicateCheck(linkA);
-  const normB = normalizeUrlForDuplicateCheck(linkB);
+  // Never equate two different explicit social platforms (e.g. facebook.com/foo vs instagram.com/foo)
+  if ((fbA && igB) || (igA && fbB)) {
+    return false;
+  }
+
+  // Guard against bare platform domains (e.g. "facebook.com" vs "facebook.com")
+  if (isBarePlatformDomain(trimmedA) || isBarePlatformDomain(trimmedB)) {
+    return false;
+  }
+
+  // 4. Primary URL canonical equality (websites, Maps, etc.)
+  const urlA = extractCanonicalPrimaryLinkKey(trimmedA);
+  const urlB = extractCanonicalPrimaryLinkKey(trimmedB);
+  if (urlA && urlB) {
+    return urlA === urlB;
+  }
+
+  const normA = normalizeUrlForDuplicateCheck(trimmedA);
+  const normB = normalizeUrlForDuplicateCheck(trimmedB);
   if (!normA || !normB) return false;
+  if (isBarePlatformDomain(normA) || isBarePlatformDomain(normB)) return false;
   if (normA === normB) return true;
 
-  // Handle case where one link has full domain and other has just handle or username
-  const cleanA = normA.replace(/^(?:facebook\.com|instagram\.com)\//, '').replace(/^@/, '');
-  const cleanB = normB.replace(/^(?:facebook\.com|instagram\.com)\//, '').replace(/^@/, '');
-  if (cleanA && cleanB && cleanA === cleanB) {
-    return true;
+  // Only compare bare handle/username when one side has NO domain/slash (e.g. "@bistro" vs "instagram.com/bistro")
+  const isBareHandleA = !trimmedA.includes('/') && (!trimmedA.includes('.') || trimmedA.startsWith('@'));
+  const isBareHandleB = !trimmedB.includes('/') && (!trimmedB.includes('.') || trimmedB.startsWith('@'));
+  if (isBareHandleA !== isBareHandleB) {
+    const cleanA = normA.replace(/^(?:facebook\.com|instagram\.com)\//, '').replace(/^@/, '');
+    const cleanB = normB.replace(/^(?:facebook\.com|instagram\.com)\//, '').replace(/^@/, '');
+    if (cleanA && cleanB && cleanA === cleanB) {
+      return true;
+    }
   }
 
   return false;
 }
 
 /**
- * Searches an array of leads to find any that match the given link.
+ * Searches an array of leads to find any that match the given link/email/handle
+ * across primary fields and rawDetails metadata.
  */
 export function findDuplicateLead(
   newLink: string,
@@ -1746,12 +1794,259 @@ export function findDuplicateLead(
 ): ChannelLead | undefined {
   if (!newLink || !Array.isArray(existingLeads)) return undefined;
   return existingLeads.find((l) => {
-    if (areLinksEquivalent(newLink, l.link)) return true;
-    if (l.platformLink && areLinksEquivalent(newLink, l.platformLink)) return true;
-    if (l.facebook && areLinksEquivalent(newLink, l.facebook)) return true;
-    if (l.email && areLinksEquivalent(newLink, l.email)) return true;
-    return false;
+    const rd = l.rawDetails;
+    const candidates = [
+      l.link,
+      l.platformLink,
+      l.facebook,
+      l.instagram,
+      l.email,
+      rd?.facebook,
+      rd?.Facebook,
+      rd?.facebookUrl,
+      rd?.facebook_url,
+      rd?.fb,
+      rd?.socialLinks?.facebook,
+      rd?.instagram,
+      rd?.Instagram,
+      rd?.instagramUrl,
+      rd?.instagram_url,
+      rd?.instagramHandle,
+      rd?.socialLinks?.instagram,
+      rd?.email,
+      rd?.Email,
+      rd?.emailAddress,
+      rd?.contactEmail,
+      rd?.socialLinks?.email,
+      rd?.profileLink,
+      rd?.link,
+      rd?.platformLink,
+      rd?.website,
+    ];
+    return candidates.some((val) => typeof val === 'string' && val.trim() && areLinksEquivalent(newLink, val));
   });
+}
+
+export interface ChannelDuplicateMatchReason {
+  kind: DuplicateMatchKind;
+  label: string;
+}
+
+export interface ChannelDuplicateGroup {
+  key: string;
+  displayName: string;
+  reasons: ChannelDuplicateMatchReason[];
+  leads: ChannelLead[];
+  recommendedKeepId: string;
+  hasLinkMatch: boolean;
+  hasNameMatch: boolean;
+}
+
+function scoreChannelLeadForKeep(lead: ChannelLead): number {
+  let score = 0;
+  // Sent / outreach progress ALWAYS wins (never discard sent history)
+  if (lead.initialSentDate) score += 10000;
+  if (lead.followup1SentDate || lead.followup1Date) score += 3000;
+  if (lead.followup2SentDate || lead.followup2Date) score += 3000;
+  if (lead.followup3SentDate || lead.followup3Date) score += 3000;
+  if (lead.repliedAt || lead.reply_date || lead.repliedSendIt || lead.status === 'replied') {
+    score += 5000;
+  }
+  if (lead.isWarmedUp || lead.warmupStatus === 'warmed') score += 1000;
+  if (lead.isSequenceConfigured) score += 500;
+  if (lead.initialDM?.trim()) score += 250;
+  if (lead.followupDM_Day4?.trim()) score += 100;
+  if (lead.followupDM_Day8?.trim()) score += 100;
+  if (lead.breakupDM_Day14?.trim()) score += 100;
+  if (lead.prompt?.trim() || lead.leadAnalysis?.trim()) score += 200;
+  if (Array.isArray(lead.evidenceImages) && lead.evidenceImages.length > 0) {
+    score += lead.evidenceImages.length * 120;
+  }
+  if (lead.facebook?.trim()) score += 40;
+  if (lead.email?.trim()) score += 40;
+  if (lead.instagram?.trim()) score += 40;
+  if (lead.city?.trim()) score += 20;
+  // Tie-break: keep the earlier numeric ID
+  const num = Number.isFinite(lead.numericId) ? lead.numericId : 999999;
+  score -= Math.min(num, 9999) * 0.001;
+  return score;
+}
+
+/**
+ * Scans all active leads in a workspace (Combined Outreach or Instagram) and groups
+ * duplicates together by Facebook link, Email, Instagram handle, primary URL, or exact
+ * non-generic Business Name (with Union-Find for transitive duplicate clusters).
+ */
+export function findChannelDuplicateGroups(leads: ChannelLead[]): ChannelDuplicateGroup[] {
+  if (!Array.isArray(leads) || leads.length < 2) return [];
+
+  const n = leads.length;
+  const parent = Array.from({ length: n }, (_, i) => i);
+  const find = (x: number): number => {
+    let cur = x;
+    while (parent[cur] !== cur) {
+      parent[cur] = parent[parent[cur]];
+      cur = parent[cur];
+    }
+    return cur;
+  };
+  const union = (a: number, b: number) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra !== rb) parent[rb] = ra;
+  };
+
+  const pairReasons = new Map<string, ChannelDuplicateMatchReason[]>();
+  const addReason = (root: number, reason: ChannelDuplicateMatchReason) => {
+    const existing = pairReasons.get(String(root)) || [];
+    if (!existing.some((r) => r.kind === reason.kind && r.label === reason.label)) {
+      existing.push(reason);
+      pairReasons.set(String(root), existing);
+    }
+  };
+
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      const detail = getDuplicateMatchDetail(leads[i], leads[j]);
+      if (detail.matched && detail.kind && detail.label) {
+        const ra = find(i);
+        const rb = find(j);
+        union(i, j);
+        const newRoot = find(i);
+        // Merge previously accumulated reasons from old roots
+        if (ra !== newRoot) {
+          const old = pairReasons.get(String(ra));
+          if (old) old.forEach((r) => addReason(newRoot, r));
+        }
+        if (rb !== newRoot) {
+          const old = pairReasons.get(String(rb));
+          if (old) old.forEach((r) => addReason(newRoot, r));
+        }
+        addReason(newRoot, { kind: detail.kind, label: detail.label });
+      }
+    }
+  }
+
+  const buckets = new Map<number, ChannelLead[]>();
+  for (let i = 0; i < n; i++) {
+    const r = find(i);
+    const list = buckets.get(r) || [];
+    list.push(leads[i]);
+    buckets.set(r, list);
+  }
+
+  const groups: ChannelDuplicateGroup[] = [];
+  buckets.forEach((groupLeads, root) => {
+    if (groupLeads.length < 2) return;
+    const sorted = [...groupLeads].sort(
+      (a, b) => scoreChannelLeadForKeep(b) - scoreChannelLeadForKeep(a)
+    );
+    const reasons = pairReasons.get(String(root)) || [];
+    const hasLinkMatch = reasons.some(
+      (r) => r.kind === 'facebook' || r.kind === 'email' || r.kind === 'instagram' || r.kind === 'link'
+    );
+    const hasNameMatch = reasons.some((r) => r.kind === 'name' || r.kind === 'name_city');
+
+    groups.push({
+      key: sorted.map((l) => l.id).sort().join('|'),
+      displayName: sorted[0].name || 'Unnamed Prospect',
+      reasons,
+      leads: sorted,
+      recommendedKeepId: sorted[0].id,
+      hasLinkMatch,
+      hasNameMatch,
+    });
+  });
+
+  // Sort link-matched groups first, then by group size descending, then by name
+  groups.sort((a, b) => {
+    if (a.hasLinkMatch !== b.hasLinkMatch) return a.hasLinkMatch ? -1 : 1;
+    if (b.leads.length !== a.leads.length) return b.leads.length - a.leads.length;
+    return a.displayName.localeCompare(b.displayName);
+  });
+
+  return groups;
+}
+
+/**
+ * Safely merges missing metadata (contact links, city, prompt, sequence steps,
+ * evidenceImages) from duplicate copies into the kept lead WITHOUT resetting sent dates.
+ */
+export function mergeChannelDuplicateIntoKept(
+  kept: ChannelLead,
+  extras: ChannelLead[]
+): ChannelLead {
+  const merged: ChannelLead = { ...kept };
+  const existingEvIds = new Set(
+    (Array.isArray(kept.evidenceImages) ? kept.evidenceImages : [])
+      .map((img) => img?.id)
+      .filter(Boolean)
+  );
+  const mergedEvidence = Array.isArray(kept.evidenceImages) ? [...kept.evidenceImages] : [];
+
+  for (const extra of extras) {
+    if (!merged.facebook && extra.facebook) merged.facebook = extra.facebook;
+    if (!merged.email && extra.email) merged.email = extra.email;
+    if (!merged.instagram && extra.instagram) merged.instagram = extra.instagram;
+    if (!merged.city && extra.city) merged.city = extra.city;
+    if (!merged.verifiedPricePair && extra.verifiedPricePair) {
+      merged.verifiedPricePair = extra.verifiedPricePair;
+    }
+    if (!merged.prompt?.trim() && extra.prompt?.trim()) merged.prompt = extra.prompt;
+    if (!merged.leadAnalysis?.trim() && extra.leadAnalysis?.trim()) {
+      merged.leadAnalysis = extra.leadAnalysis;
+    }
+    if (!merged.notes?.trim() && extra.notes?.trim()) merged.notes = extra.notes;
+    if (!merged.initialDM?.trim() && extra.initialDM?.trim()) merged.initialDM = extra.initialDM;
+    if (!merged.customPitch?.trim() && extra.customPitch?.trim()) {
+      merged.customPitch = extra.customPitch;
+    }
+    if (!merged.stagedDmMiniPitch?.trim() && extra.stagedDmMiniPitch?.trim()) {
+      merged.stagedDmMiniPitch = extra.stagedDmMiniPitch;
+    }
+    if (!merged.followupDM_Day4?.trim() && extra.followupDM_Day4?.trim()) {
+      merged.followupDM_Day4 = extra.followupDM_Day4;
+    }
+    if (!merged.followupDM_Day7?.trim() && extra.followupDM_Day7?.trim()) {
+      merged.followupDM_Day7 = extra.followupDM_Day7;
+    }
+    if (!merged.followup3DM?.trim() && extra.followup3DM?.trim()) {
+      merged.followup3DM = extra.followup3DM;
+    }
+    if (!merged.followupDM_Day8?.trim() && extra.followupDM_Day8?.trim()) {
+      merged.followupDM_Day8 = extra.followupDM_Day8;
+    }
+    if (!merged.followupDM_Day14?.trim() && extra.followupDM_Day14?.trim()) {
+      merged.followupDM_Day14 = extra.followupDM_Day14;
+    }
+    if (!merged.followup7DM?.trim() && extra.followup7DM?.trim()) {
+      merged.followup7DM = extra.followup7DM;
+    }
+    if (!merged.breakupDM_Day14?.trim() && extra.breakupDM_Day14?.trim()) {
+      merged.breakupDM_Day14 = extra.breakupDM_Day14;
+    }
+    if (!merged.breakupDM_Day30?.trim() && extra.breakupDM_Day30?.trim()) {
+      merged.breakupDM_Day30 = extra.breakupDM_Day30;
+    }
+    if (!merged.rawDetails && extra.rawDetails) {
+      merged.rawDetails = extra.rawDetails;
+    }
+
+    if (Array.isArray(extra.evidenceImages)) {
+      for (const img of extra.evidenceImages) {
+        if (img && img.id && !existingEvIds.has(img.id)) {
+          existingEvIds.add(img.id);
+          mergedEvidence.push(img);
+        }
+      }
+    }
+  }
+
+  if (mergedEvidence.length > 0) {
+    merged.evidenceImages = mergedEvidence;
+  }
+
+  return merged;
 }
 
 /**
