@@ -110,7 +110,7 @@ export default function App() {
   // Hydrate any missing sequences or offloaded evidence images from IndexedDB backup on startup
   React.useEffect(() => {
     let cancelled = false;
-    (async () => {
+    const runHydration = async () => {
       const [hydratedCombined, hydratedIg] = await Promise.all([
         hydrateChannelLeadsFromBackup('combined'),
         hydrateChannelLeadsFromBackup('instagram'),
@@ -130,9 +130,26 @@ export default function App() {
           setBackstageLeads(loadBackstageLeads());
         }
       }
-    })();
+    };
+    void runHydration();
+
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible' || cancelled) return;
+      const hasMissing = (list: ChannelLead[]) =>
+        list.some(
+          (l) =>
+            Array.isArray(l.evidenceImages) &&
+            l.evidenceImages.some((img) => img?.id && !(img.dataUrl || img.url || img.imageUrl)?.trim())
+        );
+      if (hasMissing(loadChannelLeads('combined')) || hasMissing(loadChannelLeads('instagram'))) {
+        void runHydration();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 

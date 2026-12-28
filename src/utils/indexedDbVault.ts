@@ -1,6 +1,8 @@
 /**
  * Persistent IndexedDB Storage for Lead Mockup Screenshots
  * Provides robust offline-first image persistence that doesn't breach the 5MB localStorage quota.
+ * Stores raw image bytes as lossless Blobs (~25-33% smaller than Base64) while seamlessly
+ * reading legacy Base64 dataURL string entries.
  */
 
 const DB_NAME = 'OutreachPro_MediaVault';
@@ -9,26 +11,115 @@ const STORE_NAME = 'mockup_images';
 const LEADS_BACKUP_STORE = 'channel_leads_backup';
 
 let cachedDbPromise: Promise<IDBDatabase> | null = null;
-let persistRequested = false;
+let persistPromise: Promise<boolean> | null = null;
+
+export interface PersistentStorageStatus {
+  supported: boolean;
+  persisted: boolean;
+  usageBytes?: number;
+  quotaBytes?: number;
+}
 
 /**
  * Requests browser persistent storage permission so Safari/iOS/Chromium
- * won't auto-evict IndexedDB and localStorage after 7 days or under disk pressure.
+ * won't auto-evict IndexedDB and localStorage after inactivity or under disk pressure.
+ * Caches the real boolean outcome (never reports true if denied).
  */
 export async function requestPersistentStorage(): Promise<boolean> {
-  if (persistRequested) return true;
   if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
     return false;
   }
-  persistRequested = true;
-  try {
-    const alreadyPersisted = await navigator.storage.persisted?.();
-    if (alreadyPersisted) return true;
-    return await navigator.storage.persist();
-  } catch (err) {
-    console.warn('Could not request persistent storage:', err);
-    return false;
+  if (persistPromise) {
+    return persistPromise;
   }
+  persistPromise = (async () => {
+    try {
+      const alreadyPersisted = await navigator.storage.persisted?.();
+      if (alreadyPersisted) return true;
+      const granted = await navigator.storage.persist();
+      return Boolean(granted);
+    } catch (err) {
+      console.warn('Could not request persistent storage:', err);
+      persistPromise = null;
+      return false;
+    }
+  })();
+  return persistPromise;
+}
+
+/**
+ * Returns honest browser persistent storage status and usage estimate.
+ */
+export async function getPersistentStorageStatus(): Promise<PersistentStorageStatus> {
+  if (typeof navigator === 'undefined' || !navigator.storage) {
+    return { supported: false, persisted: false };
+  }
+  try {
+    const persisted = navigator.storage.persisted
+      ? Boolean(await navigator.storage.persisted())
+      : false;
+    const estimate = navigator.storage.estimate ? await navigator.storage.estimate() : undefined;
+    return {
+      supported: Boolean(navigator.storage.persist),
+      persisted,
+      usageBytes: typeof estimate?.usage === 'number' ? estimate.usage : undefined,
+      quotaBytes: typeof estimate?.quota === 'number' ? estimate.quota : undefined,
+    };
+  } catch {
+    return { supported: Boolean(navigator.storage.persist), persisted: false };
+  }
+}
+
+function dataUrlToBlob(dataUrl: string): Blob | null {
+  try {
+    const commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    const header = dataUrl.slice(0, commaIdx);
+    if (!header.includes(';base64')) return null;
+    const mimeMatch = header.match(/^data:([^;]+);base64/i);
+    const mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+    const base64 = dataUrl.slice(commaIdx + 1);
+    const binary = atob(base64);
+    const len = binary.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    return new Blob([bytes], { type: mime });
+  } catch {
+    return null;
+  }
+}
+
+function blobToDataUrl(blob: Blob): Promise<string | null> {
+  return new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result;
+      if (typeof result === 'string' && result.startsWith('data:')) {
+        resolve(result);
+      } else {
+        resolve(null);
+      }
+    };
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+function toStoredValue(dataUrl: string): Blob | string {
+  const blob = dataUrlToBlob(dataUrl);
+  return blob && blob.size > 0 ? blob : dataUrl;
+}
+
+async function fromStoredValue(val: unknown): Promise<string | null> {
+  if (typeof val === 'string' && val.trim().length > 0) {
+    return val;
+  }
+  if (typeof Blob !== 'undefined' && val instanceof Blob && val.size > 0) {
+    return blobToDataUrl(val);
+  }
+  return null;
 }
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -43,12 +134,14 @@ function openDatabase(): Promise<IDBDatabase> {
       return;
     }
 
+    let settled = false;
     const timer = setTimeout(() => {
-      if (cachedDbPromise) {
+      if (!settled) {
+        settled = true;
         cachedDbPromise = null;
         reject(new Error('IndexedDB open timed out'));
       }
-    }, 8000);
+    }, 20000);
 
     const request = window.indexedDB.open(DB_NAME, DB_VERSION);
 
@@ -63,6 +156,15 @@ function openDatabase(): Promise<IDBDatabase> {
     };
 
     request.onsuccess = () => {
+      if (settled) {
+        try {
+          request.result.close();
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      settled = true;
       clearTimeout(timer);
       const db = request.result;
       db.onversionchange = () => {
@@ -76,6 +178,8 @@ function openDatabase(): Promise<IDBDatabase> {
     };
 
     request.onerror = () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       cachedDbPromise = null;
       reject(request.error || new Error('Failed to open IndexedDB'));
@@ -90,16 +194,17 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 /**
- * Save an image (dataURL string) to IndexedDB by key, waiting for full transaction commit.
+ * Save an image to IndexedDB by key as a lossless Blob, waiting for full transaction commit.
  */
 export async function saveMockupImage(key: string, dataUrl: string): Promise<boolean> {
   if (!key || !dataUrl || !dataUrl.trim()) return false;
   try {
     const db = await openDatabase();
+    const payload = toStoredValue(dataUrl);
     return await new Promise<boolean>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      store.put(dataUrl, key);
+      store.put(payload, key);
 
       tx.oncomplete = () => resolve(true);
       tx.onerror = () => reject(tx.error || new Error('Transaction failed'));
@@ -112,7 +217,7 @@ export async function saveMockupImage(key: string, dataUrl: string): Promise<boo
 }
 
 /**
- * Saves multiple evidence images in a single atomic IndexedDB transaction.
+ * Saves multiple evidence images in a single atomic IndexedDB transaction as lossless Blobs.
  */
 export async function saveMockupImagesBatch(
   entries: Array<{ key: string; dataUrl: string }>
@@ -124,11 +229,15 @@ export async function saveMockupImagesBatch(
 
   try {
     const db = await openDatabase();
+    const prepared = validEntries.map((entry) => ({
+      key: entry.key,
+      payload: toStoredValue(entry.dataUrl),
+    }));
     return await new Promise<boolean>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
       const store = tx.objectStore(STORE_NAME);
-      for (const entry of validEntries) {
-        store.put(entry.dataUrl, entry.key);
+      for (const entry of prepared) {
+        store.put(entry.payload, entry.key);
       }
 
       tx.oncomplete = () => resolve(true);
@@ -142,39 +251,32 @@ export async function saveMockupImagesBatch(
 }
 
 /**
- * Retrieve an image from IndexedDB by key
+ * Retrieve an image from IndexedDB by key. Seamlessly reads both Blob and legacy dataURL string entries.
  */
 export async function getMockupImage(key: string): Promise<string | null> {
   if (!key) return null;
   try {
     const db = await openDatabase();
-    return await new Promise<string | null>((resolve, reject) => {
+    const raw = await new Promise<unknown>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readonly');
       const store = tx.objectStore(STORE_NAME);
       const request = store.get(key);
 
-      request.onsuccess = () => {
-        const val = request.result;
-        if (typeof val === 'string' && val.trim().length > 0) {
-          resolve(val);
-        } else {
-          resolve(null);
-        }
-      };
-
+      request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
+    return await fromStoredValue(raw);
   } catch (err) {
     console.warn(`Failed to read mockup from IndexedDB for key "${key}":`, err);
-    try {
-      return sessionStorage.getItem(`mockup_${key}`);
-    } catch (_e) {
-      return null;
-    }
+    return null;
   }
 }
 
-export async function listMockupImageKeys(): Promise<string[]> {
+/**
+ * Lists all image keys in IndexedDB.
+ * Returns `null` on a transient IndexedDB error/timeout so callers never mistake a read failure for missing images.
+ */
+export async function listMockupImageKeys(): Promise<string[] | null> {
   try {
     const db = await openDatabase();
     return await new Promise<string[]>((resolve, reject) => {
@@ -190,7 +292,7 @@ export async function listMockupImageKeys(): Promise<string[]> {
     });
   } catch (err) {
     console.warn('Failed to list IndexedDB image keys:', err);
-    return [];
+    return null;
   }
 }
 
@@ -206,6 +308,7 @@ export async function findMockupImageByImageId(
   const suffix = `_${imageId}`;
   try {
     const keys = preloadedKeys ?? (await listMockupImageKeys());
+    if (!keys) return null;
     const matchedKey = keys.find((k) => k.endsWith(suffix));
     if (!matchedKey) return null;
     const dataUrl = await getMockupImage(matchedKey);
@@ -223,6 +326,7 @@ export async function findMockupImageByImageId(
  * Delete an image from IndexedDB by key
  */
 export async function deleteMockupImage(key: string): Promise<void> {
+  if (!key) return;
   try {
     const db = await openDatabase();
     return await new Promise((resolve, reject) => {
@@ -236,9 +340,6 @@ export async function deleteMockupImage(key: string): Promise<void> {
     });
   } catch (err) {
     console.error(`Failed to delete mockup from IndexedDB for key "${key}":`, err);
-    try {
-      sessionStorage.removeItem(`mockup_${key}`);
-    } catch (_e) {}
   }
 }
 

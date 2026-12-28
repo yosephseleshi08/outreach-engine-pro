@@ -104,7 +104,7 @@ import {
 } from '../../utils/voiceTypeEngine';
 import { extractCleanEmail } from '../../utils/dataRepair';
 import { playWarningChime } from '../../utils/soundEffects';
-import { getLeadEvidenceCount } from '../../utils/evidenceStorage';
+import { getLeadEvidenceCount, getUnloadedEvidenceCount } from '../../utils/evidenceStorage';
 import { EvidenceViewerModal } from '../EvidenceViewerModal';
 import {
   CADENCE_STATUS_LABELS,
@@ -223,6 +223,7 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   const d8 = (lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '').trim();
   const d14 = (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim();
   const evidenceCount = getLeadEvidenceCount(lead);
+  const missingEvidenceCount = getUnloadedEvidenceCount(lead);
 
   const isIgLead = channel === 'instagram' || lead.channel === 'instagram';
   const hasAll4Sequences =
@@ -561,25 +562,38 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => onOpenEvidence(lead)}
             className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition cursor-pointer active:scale-95 shadow-sm ${
-              evidenceCount > 0
+              missingEvidenceCount > 0
+                ? 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 hover:text-white border border-amber-500/40 shadow-amber-500/10'
+                : evidenceCount > 0
                 ? 'bg-purple-500/20 hover:bg-purple-500/30 text-purple-200 hover:text-white border border-purple-500/40 shadow-purple-500/10'
                 : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10'
             }`}
             title={
-              evidenceCount > 0
+              missingEvidenceCount > 0
+                ? `${missingEvidenceCount} missing evidence screenshot${missingEvidenceCount === 1 ? '' : 's'} for ${lead.name} — click to retry or re-upload`
+                : evidenceCount > 0
                 ? `View ${evidenceCount} evidence image${evidenceCount === 1 ? '' : 's'} for ${lead.name}`
                 : 'View or upload evidence screenshots'
             }
           >
             <Camera
               className={`w-3.5 h-3.5 shrink-0 ${
-                evidenceCount > 0 ? 'text-purple-300' : 'text-slate-400'
+                missingEvidenceCount > 0
+                  ? 'text-amber-300'
+                  : evidenceCount > 0
+                  ? 'text-purple-300'
+                  : 'text-slate-400'
               }`}
             />
             <span>Evidence</span>
             {evidenceCount > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-purple-500/35 text-purple-100 text-[10px] font-mono font-bold tabular-nums">
                 {evidenceCount}
+              </span>
+            )}
+            {missingEvidenceCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500/35 text-amber-100 text-[10px] font-mono font-bold tabular-nums">
+                !{missingEvidenceCount}
               </span>
             )}
           </button>
@@ -3520,7 +3534,7 @@ export function LeadsSubPage({
         onClose={() => setEvidenceModalLead(null)}
         onUpdateLead={(updated) => {
           setEvidenceModalLead(updated);
-          onUpdateLeads(leads.map((l) => (l.id === updated.id ? updated : l)));
+          onUpdateLeads(leadsRef.current.map((l) => (l.id === updated.id ? updated : l)));
         }}
       />
     </div>

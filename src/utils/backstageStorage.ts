@@ -4,6 +4,7 @@ import {
   loadChannelLeads,
   saveChannelLeads,
   normalizeEmailOnlyWarmupStatus,
+  markEvidenceImagePersisted,
 } from './channelStorage';
 import {
   getStrictVoiceTypeForId,
@@ -100,7 +101,13 @@ export function saveBackstageLeads(leads: ChannelLead[]): void {
     });
 
     if (offloadBatch.length > 0) {
-      void saveMockupImagesBatch(offloadBatch);
+      void saveMockupImagesBatch(offloadBatch).then((ok) => {
+        if (ok) {
+          for (const entry of offloadBatch) {
+            markEvidenceImagePersisted(entry.key, '', entry.dataUrl);
+          }
+        }
+      });
     }
 
     localStorage.setItem(BACKSTAGE_STORAGE_KEY, JSON.stringify(safeLeads));

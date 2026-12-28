@@ -10,7 +10,8 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { ChannelLead, EvidenceImage } from '../types';
-import { isChannelHydrating } from '../utils/channelStorage';
+import { isChannelHydrating, retryHydrateChannelEvidence } from '../utils/channelStorage';
+import { getPersistentStorageStatus } from '../utils/indexedDbVault';
 import {
   MAX_EVIDENCE_IMAGES,
   getEvidenceImageSrc,
@@ -20,6 +21,7 @@ import {
   addEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
   deleteEvidenceImageFromLead,
+  cleanupRemovedEvidenceImage,
   downloadEvidenceImage,
 } from '../utils/evidenceStorage';
 
@@ -36,8 +38,9 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
   onClose,
   onUpdateLead,
 }) => {
-  const [processingMode, setProcessingMode] = useState<'idle' | 'upload'>('idle');
+  const [processingMode, setProcessingMode] = useState<'idle' | 'upload' | 'retry'>('idle');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
   const [zoomedImage, setZoomedImage] = useState<{ image: EvidenceImage; index: number } | null>(null);
   const [, setHydrationTick] = useState(0);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -48,6 +51,17 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
     window.addEventListener('evidence_hydration_changed', onHydration);
     return () => window.removeEventListener('evidence_hydration_changed', onHydration);
   }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void getPersistentStorageStatus().then((status) => {
+      if (active) setStoragePersisted(status.supported ? status.persisted : false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [isOpen]);
 
   if (!isOpen || !lead) return null;
 
@@ -98,10 +112,31 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
 
   const handleDelete = (imageId: string) => {
     setErrorMsg(null);
+    const removedEntry = (lead.evidenceImages || []).find((img) => img.id === imageId);
     const updatedLead = deleteEvidenceImageFromLead(lead, imageId);
     onUpdateLead(updatedLead);
+    cleanupRemovedEvidenceImage(removedEntry);
     if (zoomedImage?.image.id === imageId) {
       setZoomedImage(null);
+    }
+  };
+
+  const handleRetryHydrate = async () => {
+    setErrorMsg(null);
+    setProcessingMode('retry');
+    try {
+      const targetChannel = lead.channel === 'instagram' ? 'instagram' : 'combined';
+      const hydrated = await retryHydrateChannelEvidence(targetChannel);
+      const updated = hydrated?.find((l) => l.id === lead.id);
+      if (updated) {
+        onUpdateLead(updated);
+      } else {
+        setErrorMsg(
+          'Checked browser storage again, but those image bytes were not found. Please re-upload them.'
+        );
+      }
+    } finally {
+      setProcessingMode('idle');
     }
   };
 
@@ -122,7 +157,9 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                 {lead.id}
               </span>
               <span className="text-xs font-mono text-slate-400">
-                {images.length > MAX_EVIDENCE_IMAGES
+                {missingEntries.length > 0
+                  ? `${images.length} / ${MAX_EVIDENCE_IMAGES} ready · ${missingEntries.length} missing`
+                  : images.length > MAX_EVIDENCE_IMAGES
                   ? `${images.length} Screenshots`
                   : `${images.length} / ${MAX_EVIDENCE_IMAGES} Screenshots`}
               </span>
@@ -181,9 +218,28 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
           </div>
         )}
 
-        {/* Missing old screenshot entries after hydration completed */}
+        {/* Missing screenshot entries after hydration completed */}
         {missingEntries.length > 0 && !isHydrating && (
           <div className="space-y-2.5">
+            {storagePersisted === false && (
+              <div className="p-2.5 rounded-xl border border-amber-500/30 bg-amber-950/30 text-amber-200/90 text-[11px] flex items-center gap-2">
+                <AlertCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>
+                  This browser has not granted persistent storage yet, so it may automatically clear stored screenshots when disk space is low or after browser cleanup.
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-end">
+              <button
+                type="button"
+                disabled={isProcessing}
+                onClick={handleRetryHydrate}
+                className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-indigo-200 border border-indigo-500/30 text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3 h-3 ${processingMode === 'retry' ? 'animate-spin' : ''}`} />
+                <span>Retry loading from storage</span>
+              </button>
+            </div>
             {missingEntries.map((entry) => (
               <div
                 key={entry.id}
@@ -205,7 +261,7 @@ export const EvidenceViewerModal: React.FC<EvidenceViewerModalProps> = ({
                       {entry.fileName || 'Previous screenshot'} — missing from browser storage
                     </p>
                     <p className="text-[11px] text-amber-200/80 mt-0.5">
-                      This older screenshot was cleared before the permanent storage fix. Re-upload it to restore permanently, or remove the empty slot.
+                      Image data is not in this browser&apos;s storage (it may have been evicted, cleared, or uploaded on another browser/device). Re-upload it here or remove the empty slot.
                     </p>
                   </div>
                 </div>

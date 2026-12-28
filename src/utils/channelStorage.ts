@@ -13,6 +13,7 @@ import {
   saveMockupImage,
   saveMockupImagesBatch,
   getMockupImage,
+  deleteMockupImage,
   listMockupImageKeys,
   findMockupImageByImageId,
   requestPersistentStorage,
@@ -208,6 +209,88 @@ function rememberEvidenceImageData(key: string, imageId: string, dataUrl: string
   }
 }
 
+export function markEvidenceImagePersisted(
+  key: string,
+  imageId: string,
+  dataUrl: string
+): void {
+  if (key) {
+    persistedImageKeys.add(key);
+  }
+  rememberEvidenceImageData(key, imageId, dataUrl);
+}
+
+/**
+ * Safely deletes an image blob from IndexedDB ONLY if no active lead or Backstage lead references it.
+ */
+export async function safeDeleteOrphanedEvidenceImage(
+  storageKey?: string,
+  imageId?: string
+): Promise<void> {
+  if (!storageKey && !imageId) return;
+  try {
+    const channelsToCheck: MultiChannelType[] = ['combined', 'instagram', 'email', 'facebook'];
+    for (const ch of channelsToCheck) {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`${STORAGE_PREFIX}${ch}`) : null;
+      if (!raw) continue;
+      const list = JSON.parse(raw);
+      if (!Array.isArray(list)) continue;
+      for (const l of list) {
+        if (!Array.isArray(l?.evidenceImages)) continue;
+        for (const img of l.evidenceImages) {
+          if (
+            (storageKey && img?.storageKey === storageKey) ||
+            (imageId && img?.id === imageId)
+          ) {
+            return;
+          }
+        }
+      }
+    }
+
+    const backstageRaw =
+      typeof localStorage !== 'undefined' ? localStorage.getItem('outreach_backstage_leads_v1') : null;
+    if (backstageRaw) {
+      const list = JSON.parse(backstageRaw);
+      if (Array.isArray(list)) {
+        for (const l of list) {
+          if (!Array.isArray(l?.evidenceImages)) continue;
+          for (const img of l.evidenceImages) {
+            if (
+              (storageKey && img?.storageKey === storageKey) ||
+              (imageId && img?.id === imageId)
+            ) {
+              return;
+            }
+          }
+        }
+      }
+    }
+
+    if (storageKey) {
+      persistedImageKeys.delete(storageKey);
+      knownImageDataByKey.delete(storageKey);
+      await deleteMockupImage(storageKey);
+    }
+    if (imageId) {
+      knownImageDataById.delete(imageId);
+      missingImageIds.delete(imageId);
+    }
+  } catch (err) {
+    console.warn('Could not clean up removed evidence blob:', err);
+  }
+}
+
+/**
+ * Forces a fresh IndexedDB check for missing evidence images on a channel (clears cached misses).
+ */
+export async function retryHydrateChannelEvidence(
+  channel: MultiChannelType
+): Promise<ChannelLead[] | null> {
+  missingImageIds.clear();
+  return hydrateChannelLeadsFromBackup(channel);
+}
+
 function rememberLeadEvidenceImages(channel: MultiChannelType, leads: ChannelLead[]): void {
   for (const lead of leads) {
     if (!Array.isArray(lead.evidenceImages)) continue;
@@ -267,13 +350,20 @@ async function resolveMissingImageSource(
     }
   }
 
-  // 4. Dedicated mockup_images store by current channel + leadId + imageId
-  const byLegacyKey = await getMockupImage(legacyKey);
-  if (byLegacyKey) {
-    return { dataUrl: byLegacyKey, storageKey: img.storageKey || legacyKey };
+  // 4. Dedicated mockup_images store by current channel + alternate channel keys (legacy migrations)
+  const candidateChannels: MultiChannelType[] = Array.from(
+    new Set<MultiChannelType>([channel, 'combined', 'email', 'facebook', 'instagram'])
+  );
+  for (const candidateCh of candidateChannels) {
+    const candidateKey = getEvidenceOffloadKey(candidateCh, leadId, img.id);
+    if (candidateKey === img.storageKey) continue;
+    const found = await getMockupImage(candidateKey);
+    if (found) {
+      return { dataUrl: found, storageKey: img.storageKey || candidateKey };
+    }
   }
 
-  // 5. Recovery scan by imageId suffix (only when preloadedKeys are provided during startup hydration)
+  // 5. Recovery scan by imageId suffix (only when preloadedKeys succeeded during hydration)
   if (preloadedKeys) {
     const recovered = await findMockupImageByImageId(img.id, preloadedKeys);
     if (recovered) {
@@ -310,8 +400,9 @@ function buildIdbImageIndexes(idbLeads: ChannelLead[] | undefined): {
 
 /**
  * Serialized, non-destructive IndexedDB mirror.
- * Never overwrites a real stored image with an empty string `dataUrl: ''`
- * if a save occurs before startup hydration finishes.
+ * Stores every image's bytes ONCE in `mockup_images` (as a lossless Blob), and keeps
+ * `channel_leads_backup` lightweight (metadata + storageKey only) so leads never blow past
+ * Chromium's structured-clone IPC limit or re-write hundreds of MB on every click.
  */
 function queuePersistChannelLeadsToIdb(
   channel: MultiChannelType,
@@ -331,15 +422,16 @@ function queuePersistChannelLeadsToIdb(
       const idbData = await loadChannelLeadsFromIdb<ChannelLead>(channel);
       const { byLeadAndImage, byImageId } = buildIdbImageIndexes(idbData?.leads);
       const batchToSave: Array<{ key: string; dataUrl: string }> = [];
+      const failedKeys = new Set<string>();
 
-      const safeLeads: ChannelLead[] = await Promise.all(
+      const compactBackupLeads: ChannelLead[] = await Promise.all(
         leadsSnapshot.map(async (lead) => {
           if (!Array.isArray(lead.evidenceImages) || lead.evidenceImages.length === 0) {
             return lead;
           }
 
           const leadMap = byLeadAndImage.get(lead.id) || new Map<string, EvidenceImage>();
-          const enrichedImages = await Promise.all(
+          const compactImages = await Promise.all(
             lead.evidenceImages.map(async (img) => {
               const existingSrc = getEffectiveImageSrc(img);
               const storageKey = img.storageKey || getEvidenceOffloadKey(channel, lead.id, img.id);
@@ -349,35 +441,36 @@ function queuePersistChannelLeadsToIdb(
                 if (existingSrc.startsWith('data:') && !persistedImageKeys.has(storageKey)) {
                   batchToSave.push({ key: storageKey, dataUrl: existingSrc });
                 }
-                return { ...img, storageKey };
-              }
-
-              const recovered = await resolveMissingImageSource(
-                channel,
-                lead.id,
-                img,
-                leadMap,
-                byImageId
-              );
-              if (recovered) {
-                rememberEvidenceImageData(recovered.storageKey, img.id, recovered.dataUrl);
-                if (recovered.dataUrl.startsWith('data:') && !persistedImageKeys.has(recovered.storageKey)) {
-                  batchToSave.push({ key: recovered.storageKey, dataUrl: recovered.dataUrl });
-                }
                 return {
                   ...img,
-                  storageKey: recovered.storageKey,
-                  dataUrl: recovered.dataUrl,
+                  storageKey,
+                  dataUrl: existingSrc.startsWith('data:') && existingSrc.length > 2048 ? '' : existingSrc,
                 };
               }
 
-              return { ...img, storageKey };
+              // Rescue any inline dataUrl from legacy channel_leads_backup before stripping it
+              const legacyMatch = leadMap.get(img.id) || byImageId.get(img.id);
+              const legacySrc = getEffectiveImageSrc(legacyMatch);
+              if (legacySrc) {
+                const resolvedKey = legacyMatch?.storageKey || storageKey;
+                rememberEvidenceImageData(resolvedKey, img.id, legacySrc);
+                if (legacySrc.startsWith('data:') && !persistedImageKeys.has(resolvedKey)) {
+                  batchToSave.push({ key: resolvedKey, dataUrl: legacySrc });
+                }
+                return {
+                  ...img,
+                  storageKey: resolvedKey,
+                  dataUrl: legacySrc.startsWith('data:') && legacySrc.length > 2048 ? '' : legacySrc,
+                };
+              }
+
+              return { ...img, storageKey, dataUrl: '' };
             })
           );
 
           return {
             ...lead,
-            evidenceImages: enrichedImages,
+            evidenceImages: compactImages,
           };
         })
       );
@@ -388,9 +481,33 @@ function queuePersistChannelLeadsToIdb(
           for (const entry of batchToSave) {
             persistedImageKeys.add(entry.key);
           }
+        } else {
+          for (const entry of batchToSave) {
+            failedKeys.add(entry.key);
+          }
         }
       }
-      await saveChannelLeadsToIdb(channel, safeLeads);
+
+      // If any blob write failed, preserve its dataUrl inside backup temporarily so nothing is lost
+      const finalBackupLeads =
+        failedKeys.size === 0
+          ? compactBackupLeads
+          : compactBackupLeads.map((lead) => {
+              if (!Array.isArray(lead.evidenceImages)) return lead;
+              return {
+                ...lead,
+                evidenceImages: lead.evidenceImages.map((img) => {
+                  const k = img.storageKey || '';
+                  if (failedKeys.has(k)) {
+                    const fallback = knownImageDataByKey.get(k) || knownImageDataById.get(img.id);
+                    return fallback ? { ...img, dataUrl: fallback } : img;
+                  }
+                  return img;
+                }),
+              };
+            });
+
+      await saveChannelLeadsToIdb(channel, finalBackupLeads);
     });
 
   idbWriteQueues.set(channel, next);
@@ -748,7 +865,8 @@ export async function hydrateChannelLeadsFromBackup(
         listMockupImageKeys(),
         ...fallbackChannels.map((c) => loadChannelLeadsFromIdb<ChannelLead>(c)),
       ]);
-      preloadedKeys = keys;
+      // Keep preloadedKeys undefined if IDB listing failed transiently so we don't blacklist images
+      preloadedKeys = keys ?? undefined;
       for (const other of otherBackups) {
         if (other?.leads) {
           allBackupLeads.push(...other.leads);

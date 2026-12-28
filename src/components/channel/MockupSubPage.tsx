@@ -13,7 +13,8 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 import { ChannelLead, EvidenceImage, MultiChannelType } from '../../types';
-import { getChannelLabel, getPlatformLink, isChannelHydrating } from '../../utils/channelStorage';
+import { getChannelLabel, getPlatformLink, isChannelHydrating, retryHydrateChannelEvidence } from '../../utils/channelStorage';
+import { getPersistentStorageStatus } from '../../utils/indexedDbVault';
 import {
   MAX_EVIDENCE_IMAGES,
   getEvidenceImageSrc,
@@ -23,6 +24,7 @@ import {
   addEvidenceImagesToLead,
   replaceEvidenceImageOnLead,
   deleteEvidenceImageFromLead,
+  cleanupRemovedEvidenceImage,
   downloadEvidenceImage,
 } from '../../utils/evidenceStorage';
 import { TestLinkButton } from '../TestLinkButton';
@@ -41,6 +43,8 @@ export function MockupSubPage({
   onNavigateToLead,
 }: MockupSubPageProps) {
   const [loadingModes, setLoadingModes] = useState<Record<string, 'upload'>>({});
+  const [isRetrying, setIsRetrying] = useState(false);
+  const [storagePersisted, setStoragePersisted] = useState<boolean | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [filterMode, setFilterMode] = useState<'all' | 'with_evidence' | 'missing'>('all');
@@ -51,6 +55,8 @@ export function MockupSubPage({
     index: number;
   } | null>(null);
 
+  const leadsRef = useRef(leads);
+  leadsRef.current = leads;
   const uploadInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const replaceInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
@@ -60,17 +66,46 @@ export function MockupSubPage({
     return () => window.removeEventListener('evidence_hydration_changed', onHydration);
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    void getPersistentStorageStatus().then((status) => {
+      if (active) setStoragePersisted(status.supported ? status.persisted : false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [channel]);
+
   const isHydrating = isChannelHydrating(channel);
 
   const persistUpdatedLead = (updatedLead: ChannelLead) => {
     try {
-      const updated = leads.map((l) => (l.id === updatedLead.id ? updatedLead : l));
+      const updated = leadsRef.current.map((l) => (l.id === updatedLead.id ? updatedLead : l));
+      leadsRef.current = updated;
       onUpdateLeads(updated);
     } catch (err) {
-      console.error('Failed to persist evidence to LocalStorage:', err);
+      console.error('Failed to persist evidence to browser storage:', err);
       setErrorBanner(
-        'Browser LocalStorage quota exceeded. Delete unused screenshots from older leads to free up space.'
+        'Browser storage quota exceeded. Delete unused screenshots from older leads to free up space.'
       );
+    }
+  };
+
+  const handleRetryHydrate = async () => {
+    setErrorBanner(null);
+    setIsRetrying(true);
+    try {
+      const hydrated = await retryHydrateChannelEvidence(channel);
+      if (hydrated) {
+        leadsRef.current = hydrated;
+        onUpdateLeads(hydrated);
+      } else {
+        setErrorBanner(
+          'Re-checked browser storage, but missing screenshots were not found on this device. Re-upload them to restore.'
+        );
+      }
+    } finally {
+      setIsRetrying(false);
     }
   };
 
@@ -130,8 +165,10 @@ export function MockupSubPage({
 
   const handleDeleteEvidence = (lead: ChannelLead, imageId: string) => {
     setErrorBanner(null);
+    const removedEntry = (lead.evidenceImages || []).find((img) => img.id === imageId);
     const updatedLead = deleteEvidenceImageFromLead(lead, imageId);
     persistUpdatedLead(updatedLead);
+    cleanupRemovedEvidenceImage(removedEntry);
     if (zoomModal?.image.id === imageId) {
       setZoomModal(null);
     }
@@ -179,7 +216,7 @@ export function MockupSubPage({
             <span>📸 {getChannelLabel(channel)} Evidence Locker</span>
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Upload and store up to 3 raw mockup screenshots (PNG, JPG, WebP) per lead in LocalStorage for instant Day 0 (new) and Day 8 (legacy) download.
+            Upload and store up to 3 raw mockup screenshots (PNG, JPG, WebP) per lead in this browser&apos;s persistent vault (IndexedDB) for Day 0 (new) and Day 8 (legacy) download.
           </p>
         </div>
         <div className="flex items-center gap-3 text-xs font-mono text-slate-400 bg-slate-950/60 px-3.5 py-2 rounded-xl border border-white/10 self-start sm:self-auto">
@@ -324,12 +361,16 @@ export function MockupSubPage({
                       </button>
                       <span
                         className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded-full border ${
-                          images.length > 0
+                          missingEntries.length > 0
+                            ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                            : images.length > 0
                             ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
                             : 'bg-white/5 text-slate-400 border-white/10'
                         }`}
                       >
-                        {images.length > MAX_EVIDENCE_IMAGES
+                        {missingEntries.length > 0
+                          ? `${images.length} / ${MAX_EVIDENCE_IMAGES} ready · ${missingEntries.length} missing`
+                          : images.length > MAX_EVIDENCE_IMAGES
                           ? `${images.length} Uploaded`
                           : `${images.length} / ${MAX_EVIDENCE_IMAGES} Uploaded`}
                       </span>
@@ -400,6 +441,24 @@ export function MockupSubPage({
 
                 {missingEntries.length > 0 && !isHydrating && (
                   <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      {storagePersisted === false ? (
+                        <span className="text-[11px] text-amber-300/90">
+                          Browser storage is not marked persistent — clearing cache or low disk space can evict images.
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      <button
+                        type="button"
+                        disabled={isRetrying || isLoading}
+                        onClick={handleRetryHydrate}
+                        className="px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 text-indigo-200 border border-indigo-500/30 text-[11px] font-semibold inline-flex items-center gap-1.5 transition cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${isRetrying ? 'animate-spin' : ''}`} />
+                        <span>Retry Load</span>
+                      </button>
+                    </div>
                     {missingEntries.map((entry) => {
                       const replaceKey = `${lead.id}:${entry.id}`;
                       return (
@@ -425,7 +484,7 @@ export function MockupSubPage({
                                 {entry.fileName || 'Previous screenshot'} — missing from browser storage
                               </p>
                               <p className="text-[11px] text-amber-200/80 mt-0.5">
-                                Re-upload this file to store it permanently, or remove the empty slot.
+                                Image data is not in this browser&apos;s storage. Re-upload it here or remove the empty slot.
                               </p>
                             </div>
                           </div>

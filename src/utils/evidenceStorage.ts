@@ -1,6 +1,10 @@
 import { ChannelLead, EvidenceImage } from '../types';
 import { base64ToPngBlob } from './imageCompressor';
 import { requestPersistentStorage, saveMockupImage } from './indexedDbVault';
+import {
+  markEvidenceImagePersisted,
+  safeDeleteOrphanedEvidenceImage,
+} from './channelStorage';
 
 export const MAX_EVIDENCE_IMAGES = 3;
 
@@ -153,6 +157,7 @@ export async function addEvidenceImagesToLead(
         errors.push(`Could not permanently save "${file.name}" to browser storage. Please try again.`);
         continue;
       }
+      markEvidenceImagePersisted(storageKey, imageId, dataUrl);
       nextImages.push({
         id: imageId,
         storageKey,
@@ -204,6 +209,7 @@ export async function replaceEvidenceImageOnLead(
         error: `Could not permanently save "${file.name}" to browser storage. Please try again.`,
       };
     }
+    markEvidenceImagePersisted(storageKey, imageId, dataUrl);
     const nextImages = existing.map((img) =>
       img.id === imageId
         ? {
@@ -244,6 +250,15 @@ export function deleteEvidenceImageFromLead(
     hasMockup: nextImages.length > 0,
     mockupUploadedAt: nextImages.length > 0 ? lead.mockupUploadedAt : undefined,
   };
+}
+
+/**
+ * Call after persisting a lead deletion/removal so the underlying IndexedDB Blob
+ * is reclaimed if no other active or Backstage lead references it.
+ */
+export function cleanupRemovedEvidenceImage(image: EvidenceImage | undefined): void {
+  if (!image) return;
+  void safeDeleteOrphanedEvidenceImage(image.storageKey, image.id);
 }
 
 export async function downloadEvidenceImage(
