@@ -163,10 +163,13 @@ export default function App() {
       if (isInternalSaveRef.current) return;
       const customEvent = e as CustomEvent<{ channel?: MultiChannelType; leads?: ChannelLead[] }>;
       const ch = customEvent.detail?.channel;
+      const detailLeads = Array.isArray(customEvent.detail?.leads)
+        ? customEvent.detail!.leads
+        : undefined;
       if (ch === 'combined') {
-        setCombinedLeads(loadChannelLeads('combined'));
+        setCombinedLeads(detailLeads ?? loadChannelLeads('combined'));
       } else if (ch === 'instagram') {
-        setInstagramLeads(loadChannelLeads('instagram'));
+        setInstagramLeads(detailLeads ?? loadChannelLeads('instagram'));
       }
     };
     const handleRepaired = () => {

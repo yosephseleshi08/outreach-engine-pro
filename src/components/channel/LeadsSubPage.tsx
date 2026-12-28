@@ -65,6 +65,7 @@ import {
   moveChannelLeadToNumericId,
   loadChannelLeads,
   saveChannelLeads,
+  isChannelHydrating,
   LeadLockReason,
 } from '../../utils/channelStorage';
 import {
@@ -130,6 +131,7 @@ interface SortableLeadRowProps {
   isDndEnabled: boolean;
   isSelected: boolean;
   isHighlighted?: boolean;
+  isHydratingEvidence?: boolean;
   registerRowRef?: (id: string, el: HTMLTableRowElement | null) => void;
   onToggleSelect: (id: string) => void;
   onMoveToNumber: (leadId: string, targetNumber: number) => void;
@@ -148,6 +150,7 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   isDndEnabled,
   isSelected,
   isHighlighted,
+  isHydratingEvidence,
   registerRowRef,
   onToggleSelect,
   onMoveToNumber,
@@ -223,7 +226,9 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   const d8 = (lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '').trim();
   const d14 = (lead.breakupDM_Day14 || lead.breakupDM_Day30 || '').trim();
   const evidenceCount = getLeadEvidenceCount(lead);
-  const missingEvidenceCount = getUnloadedEvidenceCount(lead);
+  const rawMissingEvidenceCount = getUnloadedEvidenceCount(lead);
+  const missingEvidenceCount = isHydratingEvidence ? 0 : rawMissingEvidenceCount;
+  const loadingEvidenceCount = isHydratingEvidence ? rawMissingEvidenceCount : 0;
 
   const isIgLead = channel === 'instagram' || lead.channel === 'instagram';
   const hasAll4Sequences =
@@ -569,22 +574,28 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
                 : 'bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white border border-white/10'
             }`}
             title={
-              missingEvidenceCount > 0
+              loadingEvidenceCount > 0
+                ? `Loading ${loadingEvidenceCount} stored screenshot${loadingEvidenceCount === 1 ? '' : 's'} from browser vault...`
+                : missingEvidenceCount > 0
                 ? `${missingEvidenceCount} missing evidence screenshot${missingEvidenceCount === 1 ? '' : 's'} for ${lead.name} — click to retry or re-upload`
                 : evidenceCount > 0
                 ? `View ${evidenceCount} evidence image${evidenceCount === 1 ? '' : 's'} for ${lead.name}`
                 : 'View or upload evidence screenshots'
             }
           >
-            <Camera
-              className={`w-3.5 h-3.5 shrink-0 ${
-                missingEvidenceCount > 0
-                  ? 'text-amber-300'
-                  : evidenceCount > 0
-                  ? 'text-purple-300'
-                  : 'text-slate-400'
-              }`}
-            />
+            {loadingEvidenceCount > 0 ? (
+              <Loader2 className="w-3.5 h-3.5 shrink-0 text-indigo-300 animate-spin" />
+            ) : (
+              <Camera
+                className={`w-3.5 h-3.5 shrink-0 ${
+                  missingEvidenceCount > 0
+                    ? 'text-amber-300'
+                    : evidenceCount > 0
+                    ? 'text-purple-300'
+                    : 'text-slate-400'
+                }`}
+              />
+            )}
             <span>Evidence</span>
             {evidenceCount > 0 && (
               <span className="px-1.5 py-0.2 rounded-full bg-purple-500/35 text-purple-100 text-[10px] font-mono font-bold tabular-nums">
@@ -710,6 +721,14 @@ export function LeadsSubPage({
     left: number;
     openUpward: boolean;
   } | null>(null);
+
+  const [, setHydrationTick] = useState(0);
+  useEffect(() => {
+    const onHydration = () => setHydrationTick((t) => t + 1);
+    window.addEventListener('evidence_hydration_changed', onHydration);
+    return () => window.removeEventListener('evidence_hydration_changed', onHydration);
+  }, []);
+  const isHydratingEvidence = isChannelHydrating(channel);
 
   // Reset filter, picker, and selection when switching between workspaces
   useEffect(() => {
@@ -2442,6 +2461,7 @@ export function LeadsSubPage({
                         isDndEnabled={!isFiltered}
                         isSelected={selectedLeadIds.has(lead.id)}
                         isHighlighted={highlightedLeadId === lead.id}
+                        isHydratingEvidence={isHydratingEvidence}
                         registerRowRef={registerRowRef}
                         onToggleSelect={toggleSelectLead}
                         onMoveToNumber={handleMoveLeadToNumber}

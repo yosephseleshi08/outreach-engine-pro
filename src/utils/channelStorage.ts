@@ -196,7 +196,8 @@ export function isChannelHydrating(channel?: MultiChannelType): boolean {
   const ch: MultiChannelType =
     channel === 'instagram' ? 'instagram' : 'combined';
   const status = hydrationStatus.get(ch);
-  return status === 'loading';
+  // Before initial startup hydration finishes, treat as hydrating so UI doesn't flash "!2 missing" on reload
+  return status !== 'done';
 }
 
 function rememberEvidenceImageData(key: string, imageId: string, dataUrl: string): void {
@@ -289,6 +290,35 @@ export async function retryHydrateChannelEvidence(
 ): Promise<ChannelLead[] | null> {
   missingImageIds.clear();
   return hydrateChannelLeadsFromBackup(channel);
+}
+
+function reattachKnownEvidenceImages(
+  channel: MultiChannelType,
+  leads: ChannelLead[]
+): ChannelLead[] {
+  let anyChanged = false;
+  const next = leads.map((lead) => {
+    if (!Array.isArray(lead.evidenceImages) || lead.evidenceImages.length === 0) {
+      return lead;
+    }
+    let leadChanged = false;
+    const nextImages = lead.evidenceImages.map((img) => {
+      if (getEffectiveImageSrc(img)) return img;
+      const key = img.storageKey || getEvidenceOffloadKey(channel, lead.id, img.id);
+      const cached = knownImageDataByKey.get(key) || knownImageDataById.get(img.id);
+      if (cached) {
+        leadChanged = true;
+        return { ...img, storageKey: key, dataUrl: cached };
+      }
+      return img;
+    });
+    if (leadChanged) {
+      anyChanged = true;
+      return { ...lead, evidenceImages: nextImages };
+    }
+    return lead;
+  });
+  return anyChanged ? next : leads;
 }
 
 function rememberLeadEvidenceImages(channel: MultiChannelType, leads: ChannelLead[]): void {
@@ -793,8 +823,10 @@ export function loadChannelLeads(channel: MultiChannelType): ChannelLead[] {
         ) {
           writeChannelLeadsToLocalStorage(channel, voiceNormalized);
         }
+        // Re-attach any already-loaded in-memory image bytes so event-driven reloads never wipe thumbnails back to ''
+        const hydratedFromMemory = reattachKnownEvidenceImages(channel, voiceNormalized);
         // Sort by sortOrder ascending
-        return [...voiceNormalized].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
+        return [...hydratedFromMemory].sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0));
       }
     }
   } catch (err) {
