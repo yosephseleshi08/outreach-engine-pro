@@ -475,7 +475,7 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
                 }`}
                 title={
                   leadSys === 'new'
-                    ? 'New System (D0 >= 12/15/2026): Screenshot & verified price pair on Day 0'
+                    ? 'New System (D0 >= 12/15/2026): Screenshot on Day 0'
                     : 'Legacy System (D0 < 12/15/2026): Screenshot on Day 8'
                 }
               >
@@ -483,11 +483,6 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
               </span>
             );
           })()}
-          {lead.verifiedPricePair && channel !== 'instagram' && (
-            <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold font-mono bg-emerald-500/10 text-emerald-300 border border-emerald-500/25">
-              💰 {lead.verifiedPricePair}
-            </span>
-          )}
           {(() => {
             const norm = normalizeLegacyLeadStatus(lead.leadStatus, lead);
             if (norm === 'uncontacted') return null;
@@ -699,7 +694,6 @@ export function LeadsSubPage({
   const [manualFbLink, setManualFbLink] = useState('');
   const [manualEmail, setManualEmail] = useState('');
   const [manualCity, setManualCity] = useState('');
-  const [manualPricePair, setManualPricePair] = useState('');
   const [manualPrompt, setManualPrompt] = useState('');
   const [manualAutoSchedule, setManualAutoSchedule] = useState(true);
   const [manualError, setManualError] = useState<{
@@ -1816,7 +1810,6 @@ export function LeadsSubPage({
     setManualFbLink('');
     setManualEmail('');
     setManualCity('');
-    setManualPricePair('');
     setManualPrompt('');
     setManualAutoSchedule(true);
     setManualError(null);
@@ -1998,7 +1991,6 @@ export function LeadsSubPage({
         scheduledDate: assignedScheduleDate,
         createdAt: nowIso,
       }),
-      verifiedPricePair: channel !== 'instagram' ? (manualPricePair.trim() || undefined) : undefined,
       voiceType: getStrictVoiceTypeForId(nextIdData.numericId, channel),
       isVoiceTypeOverridden: false,
       scheduledDate: assignedScheduleDate,
@@ -3641,22 +3633,6 @@ export function LeadsSubPage({
                   className="w-full px-3.5 py-2.5 bg-slate-950 border border-white/10 rounded-xl text-xs text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500"
                 />
               </div>
-
-              {/* Verified Price Pair (Day 0 Evidence for New Combined/Email Leads) */}
-              {channel !== 'instagram' && (
-                <div className="space-y-1.5">
-                  <label className="block text-xs font-bold text-emerald-300 font-mono uppercase tracking-wider">
-                    Verified Price Pair (Optional · Day 0 Evidence)
-                  </label>
-                  <input
-                    type="text"
-                    value={manualPricePair}
-                    onChange={(e) => setManualPricePair(e.target.value)}
-                    placeholder="e.g. $18.99 Combo / $14.50 Plate (or add later on Day 0)"
-                    className="w-full px-3.5 py-2.5 bg-slate-950 border border-emerald-500/25 rounded-xl text-xs font-mono text-slate-100 placeholder-slate-600 focus:outline-none focus:border-emerald-500"
-                  />
-                </div>
-              )}
 
               {/* Optional Lead Analysis / Prompt */}
               <div className="space-y-1.5">

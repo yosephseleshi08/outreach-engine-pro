@@ -748,12 +748,6 @@ export function FollowupScheduleSubPage({
                           <span className="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-mono font-bold">
                             NEW · D0 Evidence
                           </span>
-                          <span className="font-mono text-slate-300">
-                            Price Pair:{' '}
-                            <strong className={lead.verifiedPricePair ? 'text-emerald-300' : 'text-slate-500'}>
-                              {lead.verifiedPricePair || 'Not set'}
-                            </strong>
-                          </span>
                         </div>
                         <span className="font-mono text-slate-400">
                           Screenshots: {getLeadEvidenceCount(lead)}

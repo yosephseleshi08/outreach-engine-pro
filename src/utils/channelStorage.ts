@@ -2439,7 +2439,6 @@ export function generateSingleLeadMarkdown(
     `- **Workspace:** ${workspaceName}`,
   ];
   if (lead.voiceType) metaLines.push(`- **Voice Type:** ${lead.voiceType}`);
-  if (lead.verifiedPricePair) metaLines.push(`- **Verified Price Pair:** ${lead.verifiedPricePair}`);
   if (lead.link) metaLines.push(`- **Primary Link:** ${lead.link}`);
   if (lead.instagram) metaLines.push(`- **Instagram:** ${lead.instagram}`);
   if (lead.facebook) metaLines.push(`- **Facebook:** ${lead.facebook}`);
@@ -2578,7 +2577,6 @@ export function generateChannelMarkdown(
     const steps = getLeadSequenceSteps(lead, channel);
 
     const metaParts: string[] = [];
-    if (lead.verifiedPricePair) metaParts.push(`**Verified Price Pair:** ${lead.verifiedPricePair}`);
     if (lead.link) metaParts.push(`**Link:** ${lead.link}`);
     if (lead.scheduledDate) {
       metaParts.push(`**Scheduled:** ${toCleanDateStr(lead.scheduledDate) || lead.scheduledDate}`);
