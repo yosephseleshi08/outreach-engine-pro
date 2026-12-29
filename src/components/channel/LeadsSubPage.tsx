@@ -236,11 +236,12 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   const subject = (lead.d0_subject || '').trim();
   const isIgLead = channel === 'instagram' || lead.channel === 'instagram';
   const hasAll4Sequences =
-    subject.length > 0 &&
     initial.length > 0 &&
     d4.length > 0 &&
     d8.length > 0 &&
     d14.length > 0;
+  const needsSubjectReminder =
+    !isIgLead && hasAll4Sequences && !subject && !lead.initialSentDate;
 
   const isGreen = isIgLead ? initial.length > 0 : hasAll4Sequences;
 
@@ -547,7 +548,9 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
                   ? 'Day 0 DM written & ready (single-touch)! Click to review or adjust.'
                   : 'Day 0 DM empty. Write the single-touch Day 0 DM to turn button green.'
                 : isGreen
-                ? 'All 4 sequences written & configured! Click to review or adjust.'
+                ? needsSubjectReminder
+                  ? 'All 4 sequences saved! Add a Day 0 Subject Line before sending.'
+                  : 'All 4 sequences written & configured! Click to review or adjust.'
                 : 'Sequence incomplete. Write all 4 messages (Initial, Day 4, Day 8, Day 14) to turn button green.'
             }
           >
@@ -558,7 +561,11 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
             )}
             <span>{isIgLead ? 'Day 0 DM' : 'Edit Sequence'}</span>
             {isGreen && (
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  needsSubjectReminder ? 'bg-amber-400' : 'bg-emerald-400'
+                }`}
+              />
             )}
           </button>
 
@@ -1307,15 +1314,15 @@ export function LeadsSubPage({
     const trimmedDay8 = isIgLead ? '' : day8Text.trim();
     const trimmedDay14 = isIgLead ? '' : day14Text.trim();
 
-    // Instagram: single Day 0 DM only; Combined/Email: Day 0 Subject + all 4 sequence steps must have content
-    const isAllWritten =
-      trimmedSubject.length > 0 &&
+    // Instagram: single Day 0 DM only; Combined/Email: all 4 sequence steps turn the lead green
+    // (old saved sequences without a subject stay green and intact)
+    const isAll4Written =
       trimmedInitial.length > 0 &&
       trimmedDay4.length > 0 &&
       trimmedDay8.length > 0 &&
       trimmedDay14.length > 0;
 
-    const isComplete = isIgLead ? trimmedInitial.length > 0 : isAllWritten;
+    const isComplete = isIgLead ? trimmedInitial.length > 0 : isAll4Written;
     const hasAnyStep = isIgLead
       ? Boolean(trimmedInitial)
       : Boolean(trimmedSubject || trimmedInitial || trimmedDay4 || trimmedDay8 || trimmedDay14);
@@ -2884,14 +2891,8 @@ export function LeadsSubPage({
         const isIgEditing = channel === 'instagram' || editingLead.channel === 'instagram';
         const filled = isIgEditing
           ? (initialDmText.trim() ? 1 : 0)
-          : [
-              d0SubjectText.trim(),
-              initialDmText.trim(),
-              day4Text.trim(),
-              day8Text.trim(),
-              day14Text.trim(),
-            ].filter(Boolean).length;
-        const isReady = isIgEditing ? filled === 1 : filled === 5;
+          : [initialDmText.trim(), day4Text.trim(), day8Text.trim(), day14Text.trim()].filter(Boolean).length;
+        const isReady = isIgEditing ? filled === 1 : filled === 4;
 
         return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in">
@@ -2954,12 +2955,22 @@ export function LeadsSubPage({
                   {isReady ? (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{isIgEditing ? 'Day 0 DM Ready (Button will be Green)' : 'Subject & All 4 Sequences Ready (Green)'}</span>
+                      <span>
+                        {isIgEditing
+                          ? 'Day 0 DM Ready (Button will be Green)'
+                          : d0SubjectText.trim()
+                          ? 'Subject & All 4 Sequences Ready (Green)'
+                          : 'All 4 Sequences Ready (Green)'}
+                      </span>
                     </>
                   ) : (
                     <>
                       <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
-                      <span>{isIgEditing ? '0 / 1 Written (Write Day 0 DM to turn Green)' : `${filled} / 5 Written (Subject + 4 steps to turn Green)`}</span>
+                      <span>
+                        {isIgEditing
+                          ? '0 / 1 Written (Write Day 0 DM to turn Green)'
+                          : `${filled} / 4 Written (Fill all 4 to turn Green)`}
+                      </span>
                     </>
                   )}
                 </span>
@@ -3270,8 +3281,10 @@ export function LeadsSubPage({
                         ? 'Day 0 DM saved to Instagram lead!'
                         : 'Draft cleared.'
                       : isReady
-                      ? 'Subject & all 4 sequence messages saved to lead!'
-                      : 'Draft saved (add Day 0 Subject + all 4 steps to turn Green).'}
+                      ? d0SubjectText.trim()
+                        ? 'Subject & all 4 sequence messages saved to lead!'
+                        : 'All 4 sequence messages saved to lead!'
+                      : 'Sequence draft saved (fill all 4 steps to turn Green).'}
                   </span>
                 </span>
               ) : sequencePasteError ? (

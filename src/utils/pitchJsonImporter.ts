@@ -504,8 +504,7 @@ export async function importPitchesFromJsonText(
         ...(nextFact ? { d0_specific_fact: nextFact } : {}),
         pitchSavedAt: savedAtIso,
         isSequenceConfigured: Boolean(
-          nextSubject?.trim() &&
-            nextInitial?.trim() &&
+          nextInitial?.trim() &&
             nextD4?.trim() &&
             nextD8?.trim() &&
             nextD14?.trim()
