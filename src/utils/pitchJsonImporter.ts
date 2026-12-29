@@ -394,6 +394,13 @@ export async function importPitchesFromJsonText(
       'd14',
       'breakupDM_Day14',
     ]);
+    const d0Subject = readFirstString(item, [
+      'd0_subject',
+      'd0Subject',
+      'subject',
+      'email_subject',
+      'emailSubject',
+    ]);
     const d0SpecificFact = readFirstString(item, [
       'd0_specific_fact',
       'd0SpecificFact',
@@ -456,8 +463,9 @@ export async function importPitchesFromJsonText(
       }
       target.lead = mergedLead;
     } else {
-      // Email / Combined = 4-step sequence (D0, D4, D8, D14) + d0_specific_fact
+      // Email / Combined = 4-step sequence (D0, D4, D8, D14) + Day 0 subject + d0_specific_fact
       const nextInitial = d0Pitch || currentLead.initialDM;
+      const nextSubject = d0Subject || currentLead.d0_subject;
       const nextD4 = d4Pitch || currentLead.followupDM_Day4;
       const nextD8 = d8Pitch || currentLead.followupDM_Day8;
       const nextD14 = d14Pitch || currentLead.breakupDM_Day14;
@@ -492,10 +500,12 @@ export async function importPitchesFromJsonText(
               breakupDM_Day30: nextD14,
             }
           : {}),
+        ...(nextSubject ? { d0_subject: nextSubject } : {}),
         ...(nextFact ? { d0_specific_fact: nextFact } : {}),
         pitchSavedAt: savedAtIso,
         isSequenceConfigured: Boolean(
-          nextInitial?.trim() &&
+          nextSubject?.trim() &&
+            nextInitial?.trim() &&
             nextD4?.trim() &&
             nextD8?.trim() &&
             nextD14?.trim()

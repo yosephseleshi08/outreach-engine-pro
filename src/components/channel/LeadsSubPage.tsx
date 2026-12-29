@@ -233,8 +233,10 @@ const SortableLeadRow = React.memo(function SortableLeadRow({
   const missingEvidenceCount = isHydratingEvidence ? 0 : rawMissingEvidenceCount;
   const loadingEvidenceCount = isHydratingEvidence ? rawMissingEvidenceCount : 0;
 
+  const subject = (lead.d0_subject || '').trim();
   const isIgLead = channel === 'instagram' || lead.channel === 'instagram';
   const hasAll4Sequences =
+    subject.length > 0 &&
     initial.length > 0 &&
     d4.length > 0 &&
     d8.length > 0 &&
@@ -806,16 +808,19 @@ export function LeadsSubPage({
   // Edit Sequence Modal State (Requirement 4)
   const [editingLead, setEditingLead] = useState<ChannelLead | null>(null);
   const [evidenceModalLead, setEvidenceModalLead] = useState<ChannelLead | null>(null);
+  const [d0SubjectText, setD0SubjectText] = useState('');
   const [d0FactText, setD0FactText] = useState('');
+  const [copiedSubject, setCopiedSubject] = useState(false);
   const [initialDmText, setInitialDmText] = useState('');
   const [day4Text, setDay4Text] = useState('');
   const [day8Text, setDay8Text] = useState('');
   const [day14Text, setDay14Text] = useState('');
   const [pastedSequenceStep, setPastedSequenceStep] = useState<
-    'initial' | 'day4' | 'day8' | 'day14' | null
+    'subject' | 'initial' | 'day4' | 'day8' | 'day14' | null
   >(null);
   const [sequencePasteError, setSequencePasteError] = useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = useState(false);
+  const d0SubjectRef = useRef<HTMLInputElement | null>(null);
   const initialDmRef = useRef<HTMLTextAreaElement | null>(null);
   const day4Ref = useRef<HTMLTextAreaElement | null>(null);
   const day8Ref = useRef<HTMLTextAreaElement | null>(null);
@@ -1229,7 +1234,9 @@ export function LeadsSubPage({
   // Open Edit Sequence Modal (starts empty unless operator has written text)
   const handleOpenEditSequence = useCallback((lead: ChannelLead) => {
     setEditingLead(lead);
+    setD0SubjectText(lead.d0_subject || '');
     setD0FactText(lead.d0_specific_fact || '');
+    setCopiedSubject(false);
     setInitialDmText(lead.initialDM || lead.customPitch || '');
     setDay4Text(lead.followupDM_Day4 || lead.followupDM_Day7 || lead.followup3DM || '');
     setDay8Text(lead.followupDM_Day8 || lead.followupDM_Day14 || lead.followup7DM || '');
@@ -1239,7 +1246,19 @@ export function LeadsSubPage({
     setSaveSuccess(false);
   }, []);
 
-  const focusSequenceStep = (step: 'initial' | 'day4' | 'day8' | 'day14') => {
+  const handleCopySubject = (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    navigator.clipboard.writeText(trimmed);
+    setCopiedSubject(true);
+    setTimeout(() => setCopiedSubject(false), 1800);
+  };
+
+  const focusSequenceStep = (step: 'subject' | 'initial' | 'day4' | 'day8' | 'day14') => {
+    if (step === 'subject') {
+      d0SubjectRef.current?.focus({ preventScroll: true });
+      return;
+    }
     const targetRef =
       step === 'initial'
         ? initialDmRef
@@ -1252,7 +1271,7 @@ export function LeadsSubPage({
   };
 
   const handlePasteSequenceStep = async (
-    step: 'initial' | 'day4' | 'day8' | 'day14'
+    step: 'subject' | 'initial' | 'day4' | 'day8' | 'day14'
   ) => {
     setSequencePasteError(null);
     if (!navigator.clipboard?.readText) {
@@ -1268,7 +1287,8 @@ export function LeadsSubPage({
         return;
       }
 
-      if (step === 'initial') setInitialDmText(clipboardText);
+      if (step === 'subject') setD0SubjectText(clipboardText.replace(/\r?\n+/g, ' ').trim());
+      else if (step === 'initial') setInitialDmText(clipboardText);
       else if (step === 'day4') setDay4Text(clipboardText);
       else if (step === 'day8') setDay8Text(clipboardText);
       else setDay14Text(clipboardText);
@@ -1287,28 +1307,31 @@ export function LeadsSubPage({
     if (!editingLead) return;
 
     const isIgLead = channel === 'instagram' || editingLead.channel === 'instagram';
+    const trimmedSubject = isIgLead ? '' : d0SubjectText.trim();
     const trimmedInitial = initialDmText.trim();
     const trimmedDay4 = isIgLead ? '' : day4Text.trim();
     const trimmedDay8 = isIgLead ? '' : day8Text.trim();
     const trimmedDay14 = isIgLead ? '' : day14Text.trim();
 
-    // Instagram: single Day 0 DM only; Combined/Email: all 4 sequence steps must have content
-    const isAll4Written =
+    // Instagram: single Day 0 DM only; Combined/Email: Day 0 Subject + all 4 sequence steps must have content
+    const isAllWritten =
+      trimmedSubject.length > 0 &&
       trimmedInitial.length > 0 &&
       trimmedDay4.length > 0 &&
       trimmedDay8.length > 0 &&
       trimmedDay14.length > 0;
 
-    const isComplete = isIgLead ? trimmedInitial.length > 0 : isAll4Written;
+    const isComplete = isIgLead ? trimmedInitial.length > 0 : isAllWritten;
     const hasAnyStep = isIgLead
       ? Boolean(trimmedInitial)
-      : Boolean(trimmedInitial || trimmedDay4 || trimmedDay8 || trimmedDay14);
+      : Boolean(trimmedSubject || trimmedInitial || trimmedDay4 || trimmedDay8 || trimmedDay14);
     const savedAtIso = hasAnyStep ? new Date().toISOString() : editingLead.pitchSavedAt;
 
     const updated = leads.map((l) => {
       if (l.id === editingLead.id) {
         return {
           ...l,
+          d0_subject: isIgLead ? l.d0_subject : (trimmedSubject || undefined),
           initialDM: trimmedInitial,
           customPitch: trimmedInitial,
           stagedDmMiniPitch: trimmedInitial,
@@ -1320,7 +1343,7 @@ export function LeadsSubPage({
           followup7DM: isIgLead ? l.followup7DM : trimmedDay8,
           breakupDM_Day14: isIgLead ? l.breakupDM_Day14 : trimmedDay14,
           breakupDM_Day30: isIgLead ? l.breakupDM_Day30 : trimmedDay14,
-          d0_specific_fact: d0FactText.trim() || undefined,
+          d0_specific_fact: isIgLead ? (d0FactText.trim() || undefined) : l.d0_specific_fact,
           pitchSavedAt: savedAtIso,
           isSequenceConfigured: isComplete,
         };
@@ -2869,8 +2892,14 @@ export function LeadsSubPage({
         const isIgEditing = channel === 'instagram' || editingLead.channel === 'instagram';
         const filled = isIgEditing
           ? (initialDmText.trim() ? 1 : 0)
-          : [initialDmText.trim(), day4Text.trim(), day8Text.trim(), day14Text.trim()].filter(Boolean).length;
-        const isReady = isIgEditing ? filled === 1 : filled === 4;
+          : [
+              d0SubjectText.trim(),
+              initialDmText.trim(),
+              day4Text.trim(),
+              day8Text.trim(),
+              day14Text.trim(),
+            ].filter(Boolean).length;
+        const isReady = isIgEditing ? filled === 1 : filled === 5;
 
         return (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-fade-in">
@@ -2933,33 +2962,111 @@ export function LeadsSubPage({
                   {isReady ? (
                     <>
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>{isIgEditing ? 'Day 0 DM Ready (Button will be Green)' : 'All 4 Sequences Ready (Button will be Green)'}</span>
+                      <span>{isIgEditing ? 'Day 0 DM Ready (Button will be Green)' : 'Subject & All 4 Sequences Ready (Green)'}</span>
                     </>
                   ) : (
                     <>
                       <AlertCircle className="w-3.5 h-3.5 text-amber-400" />
-                      <span>{isIgEditing ? '0 / 1 Written (Write Day 0 DM to turn Green)' : `${filled} / 4 Written (Fill all 4 to turn Green)`}</span>
+                      <span>{isIgEditing ? '0 / 1 Written (Write Day 0 DM to turn Green)' : `${filled} / 5 Written (Subject + 4 steps to turn Green)`}</span>
                     </>
                   )}
                 </span>
               </div>
 
-              {/* Day 0 Specific Fact (from JSON Import or manual note) */}
-              <div className="space-y-1 p-3 rounded-xl bg-indigo-950/20 border border-indigo-500/20">
-                <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-mono font-bold text-indigo-300">
-                    Day 0 Specific Fact
-                  </label>
-                  <span className="text-[10px] text-slate-400 font-mono">Optional</span>
+              {isIgEditing ? (
+                /* Instagram: optional Day 0 Specific Fact note (no email subject needed for DMs) */
+                <div className="space-y-1 p-3 rounded-xl bg-indigo-950/20 border border-indigo-500/20">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-xs font-mono font-bold text-indigo-300">
+                      Day 0 Specific Fact
+                    </label>
+                    <span className="text-[10px] text-slate-400 font-mono">Optional</span>
+                  </div>
+                  <input
+                    type="text"
+                    value={d0FactText}
+                    onChange={(e) => setD0FactText(e.target.value)}
+                    placeholder="Specific menu/page observation imported from JSON or added manually..."
+                    className="w-full px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500"
+                  />
                 </div>
-                <input
-                  type="text"
-                  value={d0FactText}
-                  onChange={(e) => setD0FactText(e.target.value)}
-                  placeholder="Specific menu/page observation imported from JSON or added manually..."
-                  className="w-full px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-indigo-500"
-                />
-              </div>
+              ) : (
+                /* Combined / Email: Required Subject Line for Day 0 Pitch Only */
+                <div
+                  className={`space-y-1.5 p-3.5 rounded-xl border transition ${
+                    d0SubjectText.trim()
+                      ? 'bg-emerald-950/15 border-emerald-500/30'
+                      : 'bg-amber-950/15 border-amber-500/30'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <label className="text-xs font-mono font-bold text-emerald-200 flex items-center gap-1.5">
+                      <span
+                        className={`w-2 h-2 rounded-full ${
+                          d0SubjectText.trim() ? 'bg-emerald-400' : 'bg-amber-400'
+                        }`}
+                      />
+                      <span>Day 0 Subject Line</span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        Required · Day 0 Only
+                      </span>
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => handlePasteSequenceStep('subject')}
+                        className="px-2 py-0.5 rounded-md bg-indigo-500/15 hover:bg-indigo-500/25 text-[11px] font-medium text-indigo-200 hover:text-white border border-indigo-500/30 flex items-center gap-1 transition cursor-pointer"
+                        title="Paste clipboard into Day 0 Subject"
+                      >
+                        {pastedSequenceStep === 'subject' ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span>Pasted!</span>
+                          </>
+                        ) : (
+                          <>
+                            <ClipboardPaste className="w-3 h-3 text-indigo-300" />
+                            <span>Paste</span>
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!d0SubjectText.trim()}
+                        onClick={() => handleCopySubject(d0SubjectText)}
+                        className="px-2 py-0.5 rounded-md bg-white/5 hover:bg-white/10 disabled:opacity-40 disabled:cursor-not-allowed text-[11px] font-medium text-slate-200 hover:text-white border border-white/10 flex items-center gap-1 transition cursor-pointer"
+                        title="Copy Day 0 Subject"
+                      >
+                        {copiedSubject ? (
+                          <>
+                            <Check className="w-3 h-3 text-emerald-400" />
+                            <span className="text-emerald-300">Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3 h-3 text-slate-300" />
+                            <span>Copy</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                  <input
+                    ref={d0SubjectRef}
+                    type="text"
+                    value={d0SubjectText}
+                    onChange={(e) => {
+                      setD0SubjectText(e.target.value);
+                      if (sequencePasteError) setSequencePasteError(null);
+                    }}
+                    placeholder="Write subject line for Day 0 / Initial email pitch..."
+                    className="w-full px-3 py-2 bg-slate-950 border border-white/10 rounded-xl text-xs font-sans text-slate-100 placeholder-slate-600 focus:outline-none focus:border-emerald-500"
+                  />
+                  <p className="text-[11px] text-slate-400">
+                    Used on Day 0 only — Day 4, Day 8, and Day 14 are replies in the same email thread so no subject is needed for them.
+                  </p>
+                </div>
+              )}
 
               {/* Step 1: Initial DM (Day 0) */}
               <div className="space-y-1">
@@ -3171,8 +3278,8 @@ export function LeadsSubPage({
                         ? 'Day 0 DM saved to Instagram lead!'
                         : 'Draft cleared.'
                       : isReady
-                      ? 'All 4 sequence messages saved to lead!'
-                      : 'Sequence draft saved (fill all 4 steps to turn Green).'}
+                      ? 'Subject & all 4 sequence messages saved to lead!'
+                      : 'Draft saved (add Day 0 Subject + all 4 steps to turn Green).'}
                   </span>
                 </span>
               ) : sequencePasteError ? (

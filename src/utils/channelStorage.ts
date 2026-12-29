@@ -38,6 +38,7 @@ interface PitchBackupEntry {
   leadAnalysis?: string;
   analysisSavedAt?: string;
   initialDM?: string;
+  d0_subject?: string;
   d0_specific_fact?: string;
   customPitch?: string;
   stagedDmMiniPitch?: string;
@@ -79,6 +80,7 @@ function savePitchBackup(channel: MultiChannelType, leads: ChannelLead[]): void 
         l.leadAnalysis?.trim() ||
         l.pitchSavedAt ||
         l.isSequenceConfigured ||
+        l.d0_subject?.trim() ||
         l.d0_specific_fact?.trim()
       ) {
         const trimmedAnalysis = l.leadAnalysis?.trim();
@@ -91,6 +93,7 @@ function savePitchBackup(channel: MultiChannelType, leads: ChannelLead[]): void 
             trimmedAnalysis && trimmedAnalysis !== trimmedPrompt ? l.leadAnalysis : undefined,
           analysisSavedAt: l.analysisSavedAt,
           initialDM: l.initialDM,
+          d0_subject: l.d0_subject,
           d0_specific_fact: l.d0_specific_fact,
           customPitch: l.customPitch,
           stagedDmMiniPitch: l.stagedDmMiniPitch,
@@ -146,10 +149,14 @@ function restoreMissingPitchesFromBackup(
           ...lead,
           ...(backup.prompt && !lead.prompt ? { prompt: backup.prompt } : {}),
           ...(backup.leadAnalysis && !lead.leadAnalysis ? { leadAnalysis: backup.leadAnalysis } : {}),
+          ...(backup.d0_subject && !lead.d0_subject
+            ? { d0_subject: backup.d0_subject }
+            : {}),
           ...(backup.d0_specific_fact && !lead.d0_specific_fact
             ? { d0_specific_fact: backup.d0_specific_fact }
             : {}),
           initialDM: backup.initialDM || lead.initialDM,
+          d0_subject: lead.d0_subject || backup.d0_subject,
           d0_specific_fact: lead.d0_specific_fact || backup.d0_specific_fact,
           customPitch: backup.customPitch || lead.customPitch,
           stagedDmMiniPitch: backup.stagedDmMiniPitch || lead.stagedDmMiniPitch,
@@ -945,6 +952,7 @@ export async function hydrateChannelLeadsFromBackup(
                 ...(idbLead.prompt && !nextLead.prompt ? { prompt: idbLead.prompt } : {}),
                 ...(idbLead.leadAnalysis && !nextLead.leadAnalysis ? { leadAnalysis: idbLead.leadAnalysis } : {}),
                 initialDM: idbLead.initialDM || nextLead.initialDM,
+                d0_subject: nextLead.d0_subject || idbLead.d0_subject,
                 d0_specific_fact: nextLead.d0_specific_fact || idbLead.d0_specific_fact,
                 customPitch: idbLead.customPitch || nextLead.customPitch,
                 stagedDmMiniPitch: idbLead.stagedDmMiniPitch || nextLead.stagedDmMiniPitch,
@@ -1997,6 +2005,10 @@ export function mergeChannelDuplicateIntoKept(
       merged.leadAnalysis = extra.leadAnalysis;
     }
     if (!merged.notes?.trim() && extra.notes?.trim()) merged.notes = extra.notes;
+    if (!merged.d0_subject?.trim() && extra.d0_subject?.trim()) merged.d0_subject = extra.d0_subject;
+    if (!merged.d0_specific_fact?.trim() && extra.d0_specific_fact?.trim()) {
+      merged.d0_specific_fact = extra.d0_specific_fact;
+    }
     if (!merged.initialDM?.trim() && extra.initialDM?.trim()) merged.initialDM = extra.initialDM;
     if (!merged.customPitch?.trim() && extra.customPitch?.trim()) {
       merged.customPitch = extra.customPitch;
@@ -2465,6 +2477,10 @@ export function generateSingleLeadMarkdown(
       : '⬜ Not Sent';
     lines.push(`### ${step.label} — ${sentBadge}`);
     lines.push('');
+    if (step.shortLabel === 'Day 0' && channel !== 'instagram' && lead.d0_subject?.trim()) {
+      lines.push(`**Subject:** ${lead.d0_subject.trim()}`);
+      lines.push('');
+    }
     lines.push(step.message ? formatMarkdownBlockquote(step.message) : '> _No message written._');
     lines.push('');
   }
@@ -2596,6 +2612,10 @@ export function generateChannelMarkdown(
         : '⬜ Not Sent';
       leadLines.push(`- [${step.sent ? 'x' : ' '}] **${step.label}** — ${sentBadge}`);
       leadLines.push('');
+      if (step.shortLabel === 'Day 0' && leadChannel !== 'instagram' && lead.d0_subject?.trim()) {
+        leadLines.push(`> **Subject:** ${lead.d0_subject.trim()}`);
+        leadLines.push('>');
+      }
       leadLines.push(step.message ? formatMarkdownBlockquote(step.message) : '> _No message written._');
       leadLines.push('');
     }

@@ -2795,6 +2795,44 @@ export const TodaysSchedulePage: React.FC<TodaysSchedulePageProps> = ({
                         )}
                       </div>
 
+                      {/* Day 0 Subject Line (Initial Email Only — D4/D8/D14 are thread replies) */}
+                      {stageNumber === 0 && (
+                        lead.d0_subject?.trim() ? (
+                          <div className="p-3 rounded-xl bg-emerald-950/20 border border-emerald-500/30 space-y-1.5">
+                            <div className="flex items-center justify-between gap-2 text-[11px] font-mono">
+                              <span className="text-emerald-300 font-bold">
+                                Subject Line (Day 0 Only):
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleCopyText(`subj-${lead.id}`, lead.d0_subject!.trim())}
+                                className="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-xs text-emerald-200 hover:text-white border border-emerald-500/30 flex items-center gap-1 transition cursor-pointer"
+                              >
+                                {copiedKey === `subj-${lead.id}` ? (
+                                  <>
+                                    <Check className="w-3 h-3 text-emerald-400" />
+                                    <span className="text-emerald-300 font-bold">Copied!</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3 h-3" />
+                                    <span>Copy Subject</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                            <p className="text-xs sm:text-sm font-semibold text-white select-all break-words">
+                              {lead.d0_subject.trim()}
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="px-3 py-2 rounded-xl bg-amber-950/20 border border-amber-500/25 text-[11px] font-mono text-amber-300 flex items-center gap-1.5">
+                            <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                            <span>No Day 0 Subject saved yet — add one in Edit Sequence.</span>
+                          </div>
+                        )
+                      )}
+
                       {/* Auto-Served Message Copy */}
                       <div className="p-3.5 rounded-xl bg-slate-900 border border-white/5 space-y-2">
                         <div className="flex items-center justify-between text-[11px] text-slate-400 font-mono">
