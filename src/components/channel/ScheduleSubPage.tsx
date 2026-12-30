@@ -256,10 +256,10 @@ export function ScheduleSubPage({ channel, leads, onUpdateLeads }: ScheduleSubPa
         leadStatus: 'uncontacted' as const,
         cadenceStatus: l.cadenceStatus === 'cancelled' ? ('cancelled' as const) : undefined,
         isCompleted: false,
-        warmupStatus: emailOnly
+        warmupStatus: !isIg
           ? ('warmed' as const)
           : (l.warmupStatus || (l.isWarmedUp ? 'warmed' : 'locked')),
-        isWarmedUp: emailOnly ? true : l.isWarmedUp,
+        isWarmedUp: !isIg ? true : l.isWarmedUp,
         dismissedDate: undefined,
       };
       return {

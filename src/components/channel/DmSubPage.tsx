@@ -116,21 +116,25 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
   const isSaturday = todayDayOfWeek === 6;
   const isSunday = todayDayOfWeek === 0;
 
-  // STRICT RULE: "Warm-Up Today" queries leads where clean scheduledDate === tomorrowStr AND warmupStatus !== 'warmed'.
-  const warmUpToday = leads.filter((lead) => {
-    if (lead.isArchived || lead.cadenceStatus === 'cancelled') return false;
-    const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
-    return cleanScheduledDate === tomorrowStr && lead.warmupStatus !== 'warmed';
-  });
+  // STRICT RULE: Warm-up is strictly for Instagram leads only (Email leads never require warm-up).
+  const isInstagramChannel = channel === 'instagram';
+  const warmUpToday = isInstagramChannel
+    ? leads.filter((lead) => {
+        if (lead.isArchived || lead.cadenceStatus === 'cancelled') return false;
+        const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
+        return cleanScheduledDate === tomorrowStr && lead.warmupStatus !== 'warmed';
+      })
+    : [];
 
   const tomorrowLeads = warmUpToday;
 
-  const warmedCount = leads.filter((lead) => {
-    if (lead.isArchived || lead.cadenceStatus === 'cancelled') return false;
-    if (isEmailOnlyLead(lead)) return false;
-    const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
-    return cleanScheduledDate === tomorrowStr && lead.warmupStatus === 'warmed';
-  }).length;
+  const warmedCount = isInstagramChannel
+    ? leads.filter((lead) => {
+        if (lead.isArchived || lead.cadenceStatus === 'cancelled') return false;
+        const cleanScheduledDate = toCleanDateStr(lead.scheduledDate);
+        return cleanScheduledDate === tomorrowStr && lead.warmupStatus === 'warmed';
+      }).length
+    : 0;
   const lockedCount = tomorrowLeads.length;
   const selectedLead = tomorrowLeads.find((l) => l.id === selectedLeadId);
 
@@ -332,7 +336,9 @@ export function DmSubPage({ channel, leads, onUpdateLeads }: DmSubPageProps) {
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5">
-                Daily Cycle: Warm up tomorrow's leads today. Once warmed, their dispatch buttons unlock automatically tomorrow morning.
+                {isInstagramChannel
+                  ? "Daily Cycle: Warm up tomorrow's Instagram leads today. Once warmed, their dispatch buttons unlock automatically tomorrow morning."
+                  : 'Warm-up is only required for Instagram leads. Email leads dispatch directly on their scheduled date.'}
               </p>
             </div>
           </div>

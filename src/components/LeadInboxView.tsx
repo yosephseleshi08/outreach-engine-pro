@@ -728,7 +728,7 @@ export const LeadInboxView: React.FC<LeadInboxViewProps> = ({
                   Delete All Inbox Leads?
                 </h3>
                 <p className="text-xs text-slate-400 leading-relaxed">
-                  This will remove all <strong className="text-rose-300">{inboxLeads.length}</strong> pending qualified lead{inboxLeads.length === 1 ? '' : 's'} from your Lead Inbox. Leads already accepted into Instagram or Combined Outreach will not be affected.
+                  This will remove all <strong className="text-rose-300">{inboxLeads.length}</strong> pending qualified lead{inboxLeads.length === 1 ? '' : 's'} from your Lead Inbox. Leads already accepted into Instagram or Email will not be affected.
                 </p>
               </div>
             </div>

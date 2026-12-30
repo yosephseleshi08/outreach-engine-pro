@@ -294,11 +294,11 @@ export default function App() {
 
       const resolved = resolveLeadCadenceStep(l, todayStr);
 
-      // 1. Initial outreach due today: Email-only leads dispatch directly on/after scheduled date;
-      // social leads require today schedule + previous-day warm-up
+      // 1. Initial outreach due today: Email leads dispatch directly on/after scheduled date;
+      // Instagram leads require today schedule + previous-day warm-up
       if (resolved.stageNumber === 0) {
         if (!l.scheduledDate) return false;
-        if (isEmailOnlyLead(l)) {
+        if (l.channel !== 'instagram') {
           return isDateToday(l.scheduledDate) || isDateOverdue(l.scheduledDate);
         }
         if (isDateToday(l.scheduledDate)) {
@@ -479,7 +479,7 @@ export default function App() {
             <span>Cadence Engine &amp; Unified Multi-Channel Storage Active</span>
           </div>
           <span className="font-mono text-[11px] text-slate-400">
-            Combined Outreach ({combinedLeads.length}) · Instagram ({instagramLeads.length}) · Today's Queue ({todayTaskCount})
+            Email ({combinedLeads.length}) · Instagram ({instagramLeads.length}) · Today's Queue ({todayTaskCount})
           </span>
         </div>
       </footer>

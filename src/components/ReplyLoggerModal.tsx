@@ -252,7 +252,7 @@ export const ReplyLoggerModal: React.FC<ReplyLoggerModalProps> = ({
               {outcome === 'hostile' && (
                 <p className="text-[11px] text-rose-300 mt-1.5 flex items-center gap-1.5">
                   <Ban className="w-3.5 h-3.5 shrink-0" />
-                  <span>Sets permanent_suppression = true and blocks this lead across both Instagram and Combined Outreach.</span>
+                  <span>Sets permanent_suppression = true and blocks this lead across both Instagram and Email.</span>
                 </p>
               )}
             </div>

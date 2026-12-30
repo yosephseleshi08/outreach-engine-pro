@@ -438,7 +438,8 @@ export function computeOpenObligationSnapshot(
         return sd === normDate;
       }).length;
 
-  // Due D0 Combined leads (0 when Combined Outreach channel is paused)
+  // Due D0 Combined/Email leads (0 when Email channel is paused)
+  // Warm-up is strictly Instagram-only; Email leads are eligible on or before normDate with no warm-up gate.
   const combinedDueCount = combinedPaused
     ? 0
     : activeCombined.filter((l) => {
@@ -448,25 +449,23 @@ export function computeOpenObligationSnapshot(
           l.leadStatus === 'hostile' ||
           l.leadStatus === 'rejected' ||
           l.leadStatus === 'replied' ||
+          l.leadStatus === 'mockup_requested' ||
+          l.leadStatus === 'mockup_building' ||
+          l.leadStatus === 'mockup_delivered' ||
+          l.leadStatus === 'client' ||
+          l.leadStatus === 'closed_no_reply' ||
           l.cadenceStatus === 'cancelled' ||
-          l.initialSentDate
+          l.cadenceStatus === 'completed' ||
+          l.initialSentDate ||
+          l.dmSent
         ) {
           return false;
         }
         if (!l.scheduledDate) return false;
         const sd = toLocalDateString(l.scheduledDate);
         if (!sd) return false;
-        if (isEmailOnlyCheck(l)) {
-          return sd <= normDate;
-        }
-        if (normDate === todayStr) {
-          return sd === normDate && isWarmedBeforeDate(l, normDate);
-        }
-        return sd === normDate;
+        return sd <= normDate;
       }).length;
-
-  const expectedInitialIG = igPaused ? 0 : Math.min(igDueCount, quota.igQuota);
-  const expectedInitialCombined = combinedPaused ? 0 : Math.min(combinedDueCount, quota.combinedQuota);
 
   // Follow-ups due on active + running archived leads (excluding leads from paused channels)
   const runningBackstage = backstage.filter((l) => l.cadenceStatus !== 'cancelled');
@@ -497,21 +496,16 @@ export function computeOpenObligationSnapshot(
     }
   }
 
-  const effectiveIgInitial = igPaused
-    ? 0
-    : Math.min(quota.igQuota, Math.max(expectedInitialIG, igD0Dispatched));
-  const effectiveCombinedInitial = combinedPaused
-    ? 0
-    : Math.min(quota.combinedQuota, Math.max(expectedInitialCombined, combinedD0Dispatched));
+  // Schedule-based totals: every lead assigned for today (initial + follow-ups), uncapped by daily quota/cap
+  const effectiveIgInitial = igPaused ? 0 : igDueCount + igD0Dispatched;
+  const effectiveCombinedInitial = combinedPaused ? 0 : combinedDueCount + combinedD0Dispatched;
 
   const activeFollowupsSentOnDate =
     (igPaused ? 0 : igFuDispatched) + (combinedPaused ? 0 : combinedFuDispatched);
   const totalFollowupsExpected = dueFollowupsPending + activeFollowupsSentOnDate;
   const expectedTotal = effectiveIgInitial + effectiveCombinedInitial + totalFollowupsExpected;
 
-  const supplyGap =
-    (!igPaused && expectedInitialIG < quota.igQuota) ||
-    (!combinedPaused && expectedInitialCombined < quota.combinedQuota);
+  const supplyGap = false;
 
   const earliestDate = getEarliestDispatchLogDate();
   const hasAnyDispatches = countDispatches(normDate) > 0;
@@ -543,6 +537,7 @@ export function computeOpenObligationSnapshot(
     removedMidDay: 0,
     supplyGap,
     zeroState,
+    scheduleBased: true,
     updatedAt: nowIso,
   };
 }
@@ -558,14 +553,16 @@ export function getOrCreateObligation(
   customQuota?: Partial<QuotaConfig>
 ): DailyObligationSnapshot {
   const normDate = toLocalDateString(dateStr) || getLocalTodayDateString();
+  const todayStr = getLocalTodayDateString();
   const all = loadAllDailyObligations();
   const existing = all[normDate];
   const igPausedNow = isDatePausedForChannel(normDate, 'instagram');
   const combinedPausedNow = isDatePausedForChannel(normDate, 'combined');
 
+  // Strictly preserve past frozen snapshots; for today/future recalculate from live assigned schedule
   if (
     existing &&
-    (existing.status === 'frozen' || existing.status === 'locked') &&
+    existing.status === 'frozen' &&
     Boolean(existing.igPaused) === igPausedNow &&
     Boolean(existing.combinedPaused) === combinedPausedNow
   ) {
@@ -577,10 +574,13 @@ export function getOrCreateObligation(
     if (existing.removedMidDay > 0) {
       computed.removedMidDay = existing.removedMidDay;
     }
-    if (existing.status === 'frozen' || existing.status === 'locked') {
+    if (existing.status === 'frozen') {
       computed.status = existing.status;
       computed.lockedAt = existing.lockedAt;
       computed.frozenAt = existing.frozenAt;
+    } else if (normDate === todayStr && existing.status === 'locked') {
+      computed.status = 'locked';
+      computed.lockedAt = existing.lockedAt;
     }
   }
   return computed;
@@ -588,7 +588,7 @@ export function getOrCreateObligation(
 
 /**
  * Transitions today's snapshot from 'open' -> 'locked' upon the first dispatch of the day.
- * Once 'locked', expectedTotal never decreases for the rest of the day (unless a channel is paused).
+ * Past frozen snapshots stay strictly immutable.
  */
 export function lockObligationOnFirstDispatch(
   dateStr = getLocalTodayDateString(),
@@ -602,7 +602,7 @@ export function lockObligationOnFirstDispatch(
 
   if (
     existing &&
-    (existing.status === 'frozen' || existing.status === 'locked') &&
+    existing.status === 'frozen' &&
     Boolean(existing.igPaused) === igPausedNow &&
     Boolean(existing.combinedPaused) === combinedPausedNow
   ) {
@@ -611,7 +611,6 @@ export function lockObligationOnFirstDispatch(
 
   const computed = computeOpenObligationSnapshot(normDate, providedLeads);
   const nowIso = new Date().toISOString();
-  // Ensure at least the dispatches already recorded on this date are covered if queue was already empty
   const loggedTotal = countDispatches(normDate);
   const effectiveExpected =
     computed.isPausedDay || computed.isRestDay || computed.isFrozenDay
@@ -621,6 +620,7 @@ export function lockObligationOnFirstDispatch(
   const locked: DailyObligationSnapshot = {
     ...computed,
     expectedTotal: effectiveExpected,
+    scheduleBased: true,
     zeroState:
       computed.isPausedDay
         ? 'paused'
@@ -632,7 +632,7 @@ export function lockObligationOnFirstDispatch(
         ? 'normal'
         : computed.zeroState,
     status: normDate < getLocalTodayDateString() ? 'frozen' : 'locked',
-    lockedAt: nowIso,
+    lockedAt: existing?.lockedAt || nowIso,
     frozenAt: normDate < getLocalTodayDateString() ? nowIso : undefined,
     updatedAt: nowIso,
   };
@@ -740,6 +740,9 @@ export interface ObligationGradeResult {
   actual: number;
   expectedTotal: number;
   capacityTarget: number;
+  expectedInitialIG?: number;
+  expectedInitialCombined?: number;
+  expectedFollowups?: number;
   percentage: number | null;
   tier: ExecutionTier;
   backlog: number;
@@ -755,6 +758,7 @@ export interface ObligationGradeResult {
   combinedPauseReason?: string;
   zeroState: ObligationZeroState;
   frozen: boolean;
+  scheduleBased?: boolean;
 }
 
 /**
@@ -893,7 +897,12 @@ export function computeObligationGrade(
     snapshot.expectedTotal,
     actualDispatches > 0 && snapshot.expectedTotal === 0 ? actualDispatches : 0
   );
-  const capacityTarget = Math.max(1, Math.min(effectiveExpected, dailyCapacity));
+  // From this fix forward (scheduleBased or open/non-frozen), grade out of 100% of total leads assigned for today (including follow-ups).
+  // Past pre-fix frozen records retain their original capacity-capped denominator.
+  const useScheduleTotal = snapshot.status !== 'frozen' || Boolean(snapshot.scheduleBased);
+  const capacityTarget = useScheduleTotal
+    ? Math.max(1, effectiveExpected)
+    : Math.max(1, Math.min(effectiveExpected, dailyCapacity));
   const percentage = getGradeablePercentage(actualDispatches, capacityTarget, 'normal');
   const tier = evaluateExecutionTier(percentage, {
     streakMinPercent: quota.streakMinPercent,
@@ -905,10 +914,13 @@ export function computeObligationGrade(
     actual: actualDispatches,
     expectedTotal: effectiveExpected,
     capacityTarget,
+    expectedInitialIG: snapshot.expectedInitialIG,
+    expectedInitialCombined: snapshot.expectedInitialCombined,
+    expectedFollowups: snapshot.expectedFollowups,
     percentage,
     tier,
     backlog,
-    supplyGap: Boolean(snapshot.supplyGap),
+    supplyGap: useScheduleTotal ? false : Boolean(snapshot.supplyGap),
     removedMidDay: snapshot.removedMidDay || 0,
     isRestDay: false,
     isFrozenDay: false,
@@ -920,6 +932,7 @@ export function computeObligationGrade(
     combinedPauseReason,
     zeroState: 'normal',
     frozen: snapshot.status === 'frozen',
+    scheduleBased: useScheduleTotal,
   };
 }
 

@@ -444,14 +444,22 @@ export function calculateDailyExecutionScore(
     };
   }
 
-  const igExpectedVal = grade.igPaused ? 0 : quota.igQuota;
-  const combinedExpectedVal = grade.combinedPaused ? 0 : quota.combinedQuota;
+  const igExpectedVal = grade.igPaused
+    ? 0
+    : grade.scheduleBased
+    ? (grade.expectedInitialIG ?? 0)
+    : quota.igQuota;
+  const combinedExpectedVal = grade.combinedPaused
+    ? 0
+    : grade.scheduleBased
+    ? (grade.expectedInitialCombined ?? 0) + (grade.expectedFollowups ?? 0)
+    : quota.combinedQuota;
 
   if (grade.zeroState === 'empty') {
     const emptyPauseNote = grade.igPaused
       ? `IG Paused${grade.igPauseReason ? ` (${grade.igPauseReason})` : ''} · `
       : grade.combinedPaused
-      ? `Combined Paused${grade.combinedPauseReason ? ` (${grade.combinedPauseReason})` : ''} · `
+      ? `Email Paused${grade.combinedPauseReason ? ` (${grade.combinedPauseReason})` : ''} · `
       : '';
     return {
       date: targetDate,
@@ -490,18 +498,18 @@ export function calculateDailyExecutionScore(
     ? `IG Paused${grade.igPauseReason ? ` (${grade.igPauseReason})` : ''}`
     : `IG ${igActual}`;
   const combSummary = grade.combinedPaused
-    ? `Combined Paused${grade.combinedPauseReason ? ` (${grade.combinedPauseReason})` : ''}`
-    : `Combined ${combinedActual}`;
+    ? `Email Paused${grade.combinedPauseReason ? ` (${grade.combinedPauseReason})` : ''}`
+    : `Email ${combinedActual}`;
 
   let shortfallReason = '';
   if (grade.actual >= grade.capacityTarget) {
     shortfallReason =
       grade.backlog > 0
-        ? `Daily cap met (${grade.actual}/${grade.capacityTarget}) · ${grade.backlog} remaining in backlog (${igSummary} · ${combSummary})`
-        : `Target met: ${grade.actual}/${grade.capacityTarget} dispatches verified (${igSummary} · ${combSummary})`;
+        ? `Schedule met (${grade.actual}/${grade.capacityTarget}) · ${grade.backlog} remaining (${igSummary} · ${combSummary})`
+        : `Target met: ${grade.actual}/${grade.capacityTarget} scheduled verified (${igSummary} · ${combSummary})`;
   } else {
     shortfallReason =
-      `Verified ${grade.actual}/${grade.capacityTarget} daily target (${igSummary} · ${combSummary})` +
+      `Verified ${grade.actual}/${grade.capacityTarget} scheduled today (${igSummary} · ${combSummary})` +
       (grade.supplyGap ? ' · Supply Gap' : '');
   }
 

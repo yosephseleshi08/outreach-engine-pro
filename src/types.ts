@@ -605,6 +605,7 @@ export interface DailyObligationSnapshot {
   removedMidDay: number;
   supplyGap: boolean;
   zeroState: ObligationZeroState;
+  scheduleBased?: boolean;
   updatedAt: string;
 }
 

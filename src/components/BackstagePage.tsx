@@ -185,7 +185,7 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
     const count = result.restoredLeads.length;
     if (count === 1) {
       const restored = result.restoredLeads[0];
-      const destLabel = restored.channel === 'instagram' ? 'Instagram' : 'Combined Outreach';
+      const destLabel = restored.channel === 'instagram' ? 'Instagram' : 'Email';
       setToast({
         type: 'restore',
         message: `♻️ Restored "${restored.name}" (${restored.id}) back to ${destLabel}.`,
@@ -348,7 +348,7 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
               </span>
             </div>
             <p className="text-xs text-slate-400 mt-1 max-w-2xl">
-              Leads deleted from Combined Outreach or Instagram are safely archived here with all sequence messages, prompts, and warm-up progress preserved. Restore any selection with one click, or permanently delete when you are sure.
+              Leads deleted from Email or Instagram are safely archived here with all sequence messages, prompts, and warm-up progress preserved. Restore any selection with one click, or permanently delete when you are sure.
             </p>
           </div>
         </div>
@@ -361,7 +361,7 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
           </div>
           <div className="w-px h-6 bg-white/10" />
           <div>
-            <span className="text-slate-500 block text-[10px] font-sans">Combined</span>
+            <span className="text-slate-500 block text-[10px] font-sans">Email</span>
             <strong className="text-indigo-300 tabular-nums">{counts.combined}</strong>
           </div>
           <div className="w-px h-6 bg-white/10" />
@@ -435,7 +435,7 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
             {(
               [
                 { id: 'all', label: `All (${counts.total})` },
-                { id: 'combined', label: `Combined (${counts.combined})` },
+                { id: 'combined', label: `Email (${counts.combined})` },
                 { id: 'instagram', label: `Instagram (${counts.ig})` },
               ] as { id: ChannelFilter; label: string }[]
             ).map((tab) => (
@@ -494,7 +494,7 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
                       </p>
                       <p className="text-xs text-slate-400 leading-relaxed">
                         {backstageLeads.length === 0
-                          ? 'Whenever you click the trash icon (🗑️) on a lead in Combined Outreach or Instagram, it lands safely here instead of being permanently erased.'
+                          ? 'Whenever you click the trash icon (🗑️) on a lead in Email or Instagram, it lands safely here instead of being permanently erased.'
                           : 'Try clearing your search input or switching the workspace filter above.'}
                       </p>
                       {backstageLeads.length === 0 ? (
@@ -504,7 +504,7 @@ export const BackstagePage: React.FC<BackstagePageProps> = ({
                             onClick={() => onNavigateToChannel('combined')}
                             className="px-3.5 py-2 rounded-xl bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-200 border border-indigo-500/30 text-xs font-semibold transition cursor-pointer flex items-center gap-1.5"
                           >
-                            <span>Go to Combined Outreach</span>
+                            <span>Go to Email</span>
                             <ArrowRight className="w-3.5 h-3.5" />
                           </button>
                           <button

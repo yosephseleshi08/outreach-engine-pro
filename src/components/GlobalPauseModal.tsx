@@ -10,7 +10,7 @@ interface GlobalPauseModalProps {
 
 const CHANNEL_PRESETS: Record<PauseChannelKey, string[]> = {
   instagram: ['IG Ban', 'Account Locked', 'Phone Verification', 'Sick'],
-  combined: ['Email Deliverability', 'FB Account Locked', 'Schedule Break', 'Sick'],
+  combined: ['Email Deliverability', 'Schedule Break', 'Sick'],
 };
 
 export const GlobalPauseModal: React.FC<GlobalPauseModalProps> = ({
@@ -29,12 +29,12 @@ export const GlobalPauseModal: React.FC<GlobalPauseModalProps> = ({
   if (!channel) return null;
 
   const isIg = channel === 'instagram';
-  const titleText = isIg ? '⏸️ Pause Instagram' : '⏸️ Pause Combined Outreach';
+  const titleText = isIg ? '⏸️ Pause Instagram' : '⏸️ Pause Email';
   const subtitleText = isIg
     ? 'Instagram Vacation Clock & Cadence Freeze'
-    : 'Combined Outreach (Email & FB) Vacation Clock & Freeze';
+    : 'Email Vacation Clock & Cadence Freeze';
   const presets = CHANNEL_PRESETS[channel];
-  const resumeLabel = isIg ? 'Resume Instagram' : 'Resume Combined Outreach';
+  const resumeLabel = isIg ? 'Resume Instagram' : 'Resume Email';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -90,11 +90,11 @@ export const GlobalPauseModal: React.FC<GlobalPauseModalProps> = ({
             {isIg ? (
               <>
                 Are you sure? This will freeze <strong>ONLY Instagram</strong> cadences and Instagram warm-ups until you resume.{' '}
-                <strong className="text-indigo-200">Combined Outreach (Email &amp; Facebook)</strong> will continue running normally.
+                <strong className="text-indigo-200">Email outreach</strong> will continue running normally.
               </>
             ) : (
               <>
-                Are you sure? This will freeze <strong>ONLY Combined Outreach (Email &amp; Facebook)</strong> cadences and Facebook warm-ups until you resume.{' '}
+                Are you sure? This will freeze <strong>ONLY Email</strong> cadences until you resume.{' '}
                 <strong className="text-pink-200">Instagram outreach</strong> will continue running normally.
               </>
             )}
@@ -112,7 +112,7 @@ export const GlobalPauseModal: React.FC<GlobalPauseModalProps> = ({
                 placeholder={
                   isIg
                     ? 'e.g. "IG Ban", "Account Locked", "Phone Verification"'
-                    : 'e.g. "Email Deliverability", "FB Account Locked", "Schedule Break"'
+                    : 'e.g. "Email Deliverability", "Schedule Break", "Sick"'
                 }
                 maxLength={100}
                 autoFocus

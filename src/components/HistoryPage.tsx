@@ -349,8 +349,8 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
       ? `IG Paused${record.igPauseReason ? ` (${record.igPauseReason})` : ''}`
       : `IG ${igActual}/${igExpected}`;
     const combPart = record.combinedPaused
-      ? `Combined Paused${record.combinedPauseReason ? ` (${record.combinedPauseReason})` : ''}`
-      : `Combined ${combActual}/${combExpected}`;
+      ? `Email Paused${record.combinedPauseReason ? ` (${record.combinedPauseReason})` : ''}`
+      : `Email ${combActual}/${combExpected}`;
     const fraction = `${actual}/${capacityTarget}${backlog > 0 ? ` (+${backlog} backlog)` : ''}`;
     const splitLine = `${igPart} · ${combPart}`;
     const reason = record.shortfallReason || splitLine;
@@ -395,7 +395,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             </h2>
           </div>
           <p className="mt-1 text-xs text-slate-400">
-            Immutable Model A ledger (Capacity cap {quotaSettings.dailyCapacity}/day · Quotas {quotaSettings.igQuota} IG + {quotaSettings.combinedQuota} Combined) · Streak min {quotaSettings.streakMinPercent}% · Lifetime D0: <strong className="text-slate-200 font-mono">{totalInitialDMsDispatched}</strong>
+            Schedule-based progress (100% of leads &amp; follow-ups assigned each day) · Streak min {quotaSettings.streakMinPercent}% · Lifetime D0: <strong className="text-slate-200 font-mono">{totalInitialDMsDispatched}</strong>
           </p>
         </div>
 
@@ -576,9 +576,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
             {todayAuditScore.combinedPaused && !todayAuditScore.isPaused && (
               <span
                 className="text-[10px] px-1.5 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40 font-mono font-bold"
-                title={todayAuditScore.combinedPauseReason ? `Combined Pause Reason: ${todayAuditScore.combinedPauseReason}` : 'Combined outreach paused'}
+                title={todayAuditScore.combinedPauseReason ? `Email Pause Reason: ${todayAuditScore.combinedPauseReason}` : 'Email outreach paused'}
               >
-                ⏸️ Combined: Paused
+                ⏸️ Email: Paused
               </span>
             )}
           </div>
@@ -749,9 +749,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                       {day.combinedPaused && (
                         <span
                           className="px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-slate-500/25 text-slate-200 border border-slate-400/40"
-                          title={day.combinedPauseReason ? `Combined Paused · ${day.combinedPauseReason}` : 'Combined Outreach Paused'}
+                          title={day.combinedPauseReason ? `Email Paused · ${day.combinedPauseReason}` : 'Email Paused'}
                         >
-                          Combined: Paused
+                          Email: Paused
                         </span>
                       )}
                     </div>
@@ -953,9 +953,9 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                         {!isPausedDay && record.combinedPaused && (
                           <span
                             className="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-500/25 text-slate-200 border border-slate-400/40"
-                            title={record.combinedPauseReason ? `Combined Pause Reason: ${record.combinedPauseReason}` : 'Combined Outreach paused (quota 0/0 protected)'}
+                            title={record.combinedPauseReason ? `Email Pause Reason: ${record.combinedPauseReason}` : 'Email paused (0/0 protected)'}
                           >
-                            ⏸️ Combined: Paused{record.combinedPauseReason ? ` · ${record.combinedPauseReason}` : ''}
+                            ⏸️ Email: Paused{record.combinedPauseReason ? ` · ${record.combinedPauseReason}` : ''}
                           </span>
                         )}
                         {supplyGapMeta && (
@@ -1003,8 +1003,8 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                             }
                           >
                             {isPausedDay || record.combinedPaused
-                              ? `Combined: Paused${record.combinedPauseReason ? ` (${record.combinedPauseReason})` : ''}`
-                              : `Combined: ${record.combinedDispatched ?? 0}/${record.combinedExpected ?? quotaSettings.combinedQuota}`}
+                              ? `Email: Paused${record.combinedPauseReason ? ` (${record.combinedPauseReason})` : ''}`
+                              : `Email: ${record.combinedDispatched ?? 0}/${record.combinedExpected ?? 0}`}
                           </span>
                         </div>
                       )}
@@ -1058,7 +1058,7 @@ export const HistoryPage: React.FC<HistoryPageProps> = ({
                     )}
                     {inspectedRecord?.combinedPaused && !inspectedRecord?.isPaused && (
                       <span className="px-2.5 py-0.5 rounded text-xs font-bold border font-mono bg-slate-500/25 text-slate-200 border-slate-400/40">
-                        ⏸️ Combined: Paused{inspectedRecord.combinedPauseReason ? ` · ${inspectedRecord.combinedPauseReason}` : ''}
+                        ⏸️ Email: Paused{inspectedRecord.combinedPauseReason ? ` · ${inspectedRecord.combinedPauseReason}` : ''}
                       </span>
                     )}
                   </div>

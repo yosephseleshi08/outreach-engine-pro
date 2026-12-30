@@ -371,7 +371,7 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                Combined ({combinedReplyCount})
+                Email ({combinedReplyCount})
               </button>
             </div>
 
@@ -398,7 +398,7 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
           {repliedLeadsByChannel.length === 0 ? (
             <div className="rounded-2xl border border-white/10 bg-slate-900/50 p-10 text-center space-y-2">
               <p className="text-sm font-semibold text-slate-200">
-                No replied leads in {repliesChannel === 'instagram' ? 'Instagram' : 'Combined'} yet
+                No replied leads in {repliesChannel === 'instagram' ? 'Instagram' : 'Email'} yet
               </p>
               <p className="text-xs text-slate-400 max-w-md mx-auto">
                 Log a single reply or use the Bulk Reply Logger to bring historical conversations into manual follow-up tracking.
@@ -664,7 +664,7 @@ export const ProgressPage: React.FC<ProgressPageProps> = ({
                           <div className="flex items-start justify-between gap-2">
                             <div>
                               <span className="font-mono text-[11px] text-indigo-300 block">
-                                {lead.id} · {lead.channel === 'instagram' ? 'IG' : 'Combined'}
+                                {lead.id} · {lead.channel === 'instagram' ? 'IG' : 'Email'}
                               </span>
                               <h4 className="font-bold text-white text-sm font-['Outfit']">
                                 {lead.name}

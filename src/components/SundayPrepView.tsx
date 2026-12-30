@@ -120,7 +120,7 @@ export const SundayPrepView: React.FC<SundayPrepViewProps> = ({
 
   const allLeads: (ChannelLead & { channelLabel: string })[] = useMemo(() => [
     ...instagramLeads.map((l) => ({ ...l, channelLabel: 'Instagram' })),
-    ...effectiveCombinedLeads.map((l) => ({ ...l, channelLabel: 'Combined Outreach' })),
+    ...effectiveCombinedLeads.map((l) => ({ ...l, channelLabel: 'Email' })),
   ], [instagramLeads, effectiveCombinedLeads]);
 
   // Compute live performance metrics from user's leads

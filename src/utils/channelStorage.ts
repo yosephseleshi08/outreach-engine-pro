@@ -726,7 +726,7 @@ export function getChannelPrefix(channel: MultiChannelType): string {
 export function getChannelLabel(channel: MultiChannelType): string {
   switch (channel) {
     case 'combined':
-      return 'Combined Outreach';
+      return 'Email';
     case 'email':
       return 'Email';
     case 'instagram':

@@ -532,7 +532,7 @@ export function FollowupScheduleSubPage({
               ⏸️ Pipeline Paused
             </span>
             <span>
-              {getChannelLabel(channel)} Vacation Clock is active{channelPause.reason ? ` (${channelPause.reason})` : ''}. Cadence queues for this channel are frozen until you resume {channel === 'instagram' ? 'Instagram' : 'Combined Outreach'}.
+              {getChannelLabel(channel)} Vacation Clock is active{channelPause.reason ? ` (${channelPause.reason})` : ''}. Cadence queues for this channel are frozen until you resume {channel === 'instagram' ? 'Instagram' : 'Email'}.
             </span>
           </div>
           <span className="text-[11px] font-mono text-slate-400 shrink-0">

@@ -95,7 +95,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
 
   const allLeads = useMemo(
     () => [
-      ...effectiveCombinedLeads.map((l) => ({ ...l, channelName: 'Combined Outreach' as const })),
+      ...effectiveCombinedLeads.map((l) => ({ ...l, channelName: 'Email' as const })),
       ...instagramLeads.map((l) => ({ ...l, channelName: 'Instagram' as const })),
     ],
     [effectiveCombinedLeads, instagramLeads]
@@ -182,7 +182,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
     () => [
       {
         channel: 'combined',
-        label: 'Combined Outreach',
+        label: 'Email',
         icon: <Layers className="w-4 h-4 text-indigo-400" />,
         color: 'text-indigo-400',
         border: 'border-indigo-500/30',
@@ -253,7 +253,7 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 )}
                 {combinedPaused && (
                   <span className="text-[11px] font-bold px-2 py-0.5 rounded border border-slate-400/40 bg-slate-500/25 text-slate-200 font-mono">
-                    ⏸️ Combined Paused{combinedPauseReason ? ` · ${combinedPauseReason}` : ''}
+                    ⏸️ Email Paused{combinedPauseReason ? ` · ${combinedPauseReason}` : ''}
                   </span>
                 )}
               </>
@@ -264,8 +264,8 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
           </h1>
           <p className="text-xs text-slate-400 mt-1 flex items-center gap-2 flex-wrap">
             <span className="text-indigo-300 font-semibold font-mono tabular-nums">
-              Daily Cap: {todayScore.capacityTarget}/day ({igPaused ? '0 IG Paused' : `${todayScore.igExpected} IG`} ·{' '}
-              {combinedPaused ? '0 Combined Paused' : `${todayScore.combinedExpected} Combined`})
+              Scheduled Today: {todayScore.capacityTarget} ({igPaused ? '0 IG Paused' : `${todayScore.igExpected} IG`} ·{' '}
+              {combinedPaused ? '0 Email Paused' : `${todayScore.combinedExpected} Email`})
             </span>
             <span>·</span>
             <span className="text-emerald-400 font-mono tabular-nums">
@@ -318,33 +318,15 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
                 }`}
                 title={
                   combinedPaused
-                    ? 'Resume Combined Outreach and shift Combined active due dates forward'
-                    : 'Pause ONLY Combined Outreach (Email & FB) cadences'
+                    ? 'Resume Email and shift Email active due dates forward'
+                    : 'Pause ONLY Email cadences'
                 }
               >
                 <span>
-                  {combinedPaused ? '▶️ Resume Combined Outreach' : '⏸️ Pause Combined Outreach'}
+                  {combinedPaused ? '▶️ Resume Email' : '⏸️ Pause Email'}
                 </span>
               </button>
             </>
-          )}
-          {onToggleFreeze && (
-            <button
-              type="button"
-              onClick={onToggleFreeze}
-              className={`px-3.5 py-2 rounded-xl border text-xs font-bold transition cursor-pointer flex items-center gap-1.5 active:scale-95 ${
-                isFrozen
-                  ? 'border-cyan-500/40 bg-cyan-500/20 text-cyan-300 hover:bg-cyan-500/30'
-                  : 'border-cyan-500/30 bg-cyan-500/10 hover:bg-cyan-500/20 text-cyan-300 hover:text-white'
-              }`}
-              title={
-                isFrozen
-                  ? 'Pipeline is currently frozen. Click to resume and start your week!'
-                  : 'Freeze pipeline for this week: pauses daily tasks, protects streaks, and prevents missed penalties.'
-              }
-            >
-              <span>{isFrozen ? '▶️ Resume Work' : '❄️ Freeze Week'}</span>
-            </button>
           )}
 
           <button
@@ -465,13 +447,13 @@ export const ExecutiveDashboard: React.FC<ExecutiveDashboardProps> = ({
             {combinedPaused ? (
               <span
                 className="px-2 py-0.5 rounded bg-slate-500/25 border border-slate-400/40 text-slate-200 text-[10px] font-bold"
-                title={combinedPauseReason ? `Combined Paused: ${combinedPauseReason}` : 'Combined quota paused'}
+                title={combinedPauseReason ? `Email Paused: ${combinedPauseReason}` : 'Email paused'}
               >
-                ⏸️ Combined: Paused (0/0)
+                ⏸️ Email: Paused (0/0)
               </span>
             ) : (
-              <span className="text-indigo-400" title="Combined Outreach (Email & FB) Sent Today">
-                Combined: {combinedSentToday}/{todayScore.combinedExpected}
+              <span className="text-indigo-400" title="Email Sent Today (incl. follow-ups)">
+                Email: {combinedSentToday}/{todayScore.combinedExpected}
               </span>
             )}
             <div className="flex items-center gap-1.5">

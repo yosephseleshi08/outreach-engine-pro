@@ -1,13 +1,11 @@
-import React, { useState } from 'react';
+import React from 'react';
 import {
   Instagram,
   CalendarDays,
   LayoutDashboard,
-  LineChart,
   Layers,
   History,
   Inbox,
-  Settings,
   Trash2,
   TrendingUp,
   PauseCircle,
@@ -16,7 +14,6 @@ import {
 import { GlobalNavTab } from '../types';
 import { PauseChannelKey } from '../utils/globalPause';
 import { PWAInstallButton } from './PWAInstallButton';
-import { SettingsModal } from './SettingsModal';
 
 interface HeaderProps {
   activeTab: GlobalNavTab;
@@ -55,7 +52,6 @@ export const Header: React.FC<HeaderProps> = ({
   onRequestPauseChannel,
   onResumeChannelPause,
 }) => {
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const allChannelsPaused = igPaused && combinedPaused;
   const anyChannelPaused = igPaused || combinedPaused;
 
@@ -69,7 +65,7 @@ export const Header: React.FC<HeaderProps> = ({
   }[] = [
     {
       id: 'combined',
-      label: 'Combined Outreach',
+      label: 'Email',
       icon: <Layers className="w-4 h-4" />,
       badge: combinedLeadCount,
       colorClass: 'text-indigo-400',
@@ -162,9 +158,9 @@ export const Header: React.FC<HeaderProps> = ({
                 {combinedPaused && (
                   <span
                     className="px-2 py-0.5 rounded-full bg-slate-500/25 border border-indigo-500/40 text-indigo-200 text-[10px] font-bold font-mono"
-                    title={combinedPauseReason ? `Combined Pause Reason: ${combinedPauseReason}` : 'Combined Outreach cadence paused'}
+                    title={combinedPauseReason ? `Email Pause Reason: ${combinedPauseReason}` : 'Email cadence paused'}
                   >
-                    ⏸️ Combined Paused{combinedPauseReason ? ` · ${combinedPauseReason}` : ''}
+                    ⏸️ Email Paused{combinedPauseReason ? ` · ${combinedPauseReason}` : ''}
                   </span>
                 )}
                 {isFrozen && (
@@ -215,38 +211,16 @@ export const Header: React.FC<HeaderProps> = ({
                   }`}
                   title={
                     combinedPaused
-                      ? 'Resume Combined Outreach and shift Combined due dates by paused days'
-                      : 'Pause ONLY Combined Outreach (Email & FB) cadences'
+                      ? 'Resume Email and shift Email due dates by paused days'
+                      : 'Pause ONLY Email cadences'
                   }
                 >
                   <span>
-                    {combinedPaused ? '▶️ Resume Combined Outreach' : '⏸️ Pause Combined Outreach'}
+                    {combinedPaused ? '▶️ Resume Email' : '⏸️ Pause Email'}
                   </span>
                 </button>
               </>
             )}
-            {onToggleFreeze && (
-              <button
-                type="button"
-                onClick={onToggleFreeze}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition cursor-pointer flex items-center gap-1 ${
-                  isFrozen
-                    ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300'
-                    : 'border border-white/10 bg-white/5 text-slate-400'
-                }`}
-                title={isFrozen ? 'Pipeline Frozen (Click to Resume)' : 'Freeze Week'}
-              >
-                <span>{isFrozen ? '❄️ Frozen' : '❄️ Freeze'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setIsSettingsOpen(true)}
-              className="p-1.5 rounded-lg border border-white/10 bg-white/5 text-slate-400 hover:text-white transition cursor-pointer"
-              title="CRM Settings & Testing Station"
-            >
-              <Settings className="w-4 h-4" />
-            </button>
             <PWAInstallButton />
           </div>
           {/* Desktop Utility */}
@@ -268,7 +242,7 @@ export const Header: React.FC<HeaderProps> = ({
                   title={
                     igPaused
                       ? 'Resume Instagram: pushes ONLY Instagram active due dates forward automatically.'
-                      : 'Pause ONLY Instagram cadences and Instagram warm-ups (Combined Outreach keeps running).'
+                      : 'Pause ONLY Instagram cadences and Instagram warm-ups (Email keeps running).'
                   }
                 >
                   {igPaused ? (
@@ -292,8 +266,8 @@ export const Header: React.FC<HeaderProps> = ({
                   }`}
                   title={
                     combinedPaused
-                      ? 'Resume Combined Outreach: pushes ONLY Combined (Email & FB) active due dates forward automatically.'
-                      : 'Pause ONLY Combined Outreach (Email & FB) cadences (Instagram keeps running).'
+                      ? 'Resume Email: pushes ONLY Email active due dates forward automatically.'
+                      : 'Pause ONLY Email cadences (Instagram keeps running).'
                   }
                 >
                   {combinedPaused ? (
@@ -302,38 +276,11 @@ export const Header: React.FC<HeaderProps> = ({
                     <PauseCircle className="w-3.5 h-3.5 text-indigo-300" />
                   )}
                   <span>
-                    {combinedPaused ? '▶️ Resume Combined Outreach' : '⏸️ Pause Combined Outreach'}
+                    {combinedPaused ? '▶️ Resume Email' : '⏸️ Pause Email'}
                   </span>
                 </button>
               </>
             )}
-            {onToggleFreeze && (
-              <button
-                type="button"
-                onClick={onToggleFreeze}
-                className={`px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 active:scale-95 whitespace-nowrap ${
-                  isFrozen
-                    ? 'border border-cyan-500/40 bg-cyan-500/20 text-cyan-300 shadow-md shadow-cyan-950/50 hover:bg-cyan-500/30'
-                    : 'border border-white/10 bg-white/5 text-slate-400 hover:text-cyan-300 hover:border-cyan-500/30 hover:bg-white/10'
-                }`}
-                title={
-                  isFrozen
-                    ? 'Pipeline is currently frozen. Click to resume and start your week!'
-                    : 'Freeze pipeline for this week: pauses daily tasks, protects streaks, and prevents missed penalties.'
-                }
-              >
-                <span>{isFrozen ? '❄️ Frozen (Click to Resume)' : '❄️ Freeze Week'}</span>
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setIsSettingsOpen(true)}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold transition cursor-pointer flex items-center gap-1.5 border border-white/10 bg-white/5 text-slate-400 hover:text-white hover:bg-white/10 active:scale-95 whitespace-nowrap"
-              title="CRM Settings & Testing Station"
-            >
-              <Settings className="w-4 h-4 text-slate-400" />
-              <span>Settings</span>
-            </button>
             <PWAInstallButton />
             {anyChannelPaused && !allChannelsPaused && (
               <span className="sr-only">Channel-specific pause active</span>
@@ -375,9 +322,6 @@ export const Header: React.FC<HeaderProps> = ({
         </nav>
       </div>
       </header>
-
-      {/* Settings Modal */}
-      <SettingsModal isOpen={isSettingsOpen} onClose={() => setIsSettingsOpen(false)} />
     </>
   );
 };
